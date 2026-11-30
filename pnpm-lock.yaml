@@ -34,8 +34,8 @@ importers:
         specifier: ^7.4.47
         version: 7.4.47
       '@primer/octicons':
-        specifier: ^19.42.0
-        version: 19.42.0
+        specifier: ^19.43.0
+        version: 19.43.0
       '@types/clipboard':
         specifier: ^2.0.10
         version: 2.0.10
@@ -385,8 +385,8 @@ packages:
     resolution: {integrity: sha512-7FNeNl8NCE7aINx7WXiKQrPYZWC/hvrTsmk6zmxbI7LTXE7hVek/n8AfVgpe2y82zl3w0HvCHN0bVKMBoJcC0w==}
     engines: {node: '>= 10.0.0'}
 
-  '@primer/octicons@19.42.0':
-    resolution: {integrity: sha512-MEcHxVxNHu1I2Ndk5Mcwp7tfBiDk/EpytDJgKOfE2ldqIczWucVrZNeNU4wtEN5mnNudZ0YL5G0spax3bSMT4w==}
+  '@primer/octicons@19.43.0':
+    resolution: {integrity: sha512-sOFYFCvZm6Nk7SgjfGk801rWIN2XzwsbDrDLzJcQi+YeeFBWMCgEX9OPJc7/9HDYAUF3LeYiAFgXFDWeiPl1kA==}
 
   '@types/clipboard@2.0.10':
     resolution: {integrity: sha512-6CIsNdBfOTN92GHhQ0BaGY9KoV4DPH7ynCk5eggSDy3HW7OHLKWJUskL72uoVxl2kZ/XCq28TEgI0HKxLbRxyQ==}
@@ -1496,7 +1496,7 @@ snapshots:
       '@parcel/watcher-win32-x64': 2.6.0
     optional: true
 
-  '@primer/octicons@19.42.0':
+  '@primer/octicons@19.43.0':
     dependencies:
       object-assign: 4.1.1
 
