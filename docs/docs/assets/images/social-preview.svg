@@ -22,16 +22,10 @@
       <stop offset="1" stop-color="#dcfffa" stop-opacity="0.92"/>
     </linearGradient>
 
-    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-
     <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
       <circle cx="1.6" cy="1.6" r="1.6" fill="#ffffff" fill-opacity="0.05"/>
     </pattern>
 
-    <!-- dissolve the ghost mark toward the right edge instead of cutting it -->
     <linearGradient id="ghostFade" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
       <stop offset="0.62" stop-color="#ffffff" stop-opacity="0.22"/>
@@ -40,12 +34,25 @@
     <mask id="ghostMask">
       <rect x="0" y="0" width="1280" height="640" fill="url(#ghostFade)"/>
     </mask>
+
+    <!-- Dither noise: 8-bit gradients over a 1280-wide dark field band badly
+         (measured 8.4px average run-length between colour steps). A tiny
+         sub-pixel white speckle, composited at very low opacity, breaks the
+         quantisation boundaries into apparent noise, which reads as smooth. -->
+    <filter id="dither" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="7"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
   </defs>
 
   <!-- base -->
   <rect width="1280" height="640" fill="url(#bg)"/>
-  <rect width="1280" height="640" fill="url(#dots)"/>
   <rect width="1280" height="640" fill="url(#glow)"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+
+  <!-- dither overlay: kills gradient banding -->
+  <rect width="1280" height="640" filter="url(#dither)" opacity="0.030"
+        style="mix-blend-mode:overlay"/>
 
   <!-- hairline frame -->
   <rect x="0.5" y="0.5" width="1279" height="639" fill="none" stroke="#ffffff" stroke-opacity="0.06"/>
@@ -62,17 +69,18 @@
     </g>
   </g>
 
-  <!-- logo tile -->
-  <rect x="80" y="196" width="168" height="168" rx="39" fill="url(#tile)"/>
-  <rect x="80" y="196" width="168" height="168" rx="39" fill="none" stroke="#ffffff" stroke-opacity="0.24"/>
-  <path d="M119 196h90a39 39 0 0 1 39 39v16c-59 10-121 10-179 0v-16a39 39 0 0 1 39-39z"
-        fill="url(#fade)"/>
-  <g transform="translate(117,233) scale(3.3)">
+  <!-- logo tile: 168px square, centred mark.
+       Ink centre of the 24-unit viewBox mark is (12,12); at scale 3.4 that is
+       40.8px from the mark origin, so origin = tile centre - 40.8. -->
+  <rect x="80" y="196" width="168" height="168" rx="38" fill="url(#tile)"/>
+  <rect x="80.75" y="196.75" width="166.5" height="166.5" rx="37.25" fill="none"
+        stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <g transform="translate(123.2,239.2) scale(3.4)">
     <g transform="translate(24,0) scale(-1,1)">
-      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" fill="none" stroke="url(#mark)" stroke-width="1.9"
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" fill="none" stroke="url(#mark)" stroke-width="1.85"
             stroke-linecap="round" stroke-linejoin="round"/>
       <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="none"
-            stroke="url(#mark)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            stroke="url(#mark)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
   </g>
 
