@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1119"/>
+      <stop offset="0.55" stop-color="#0f1823"/>
+      <stop offset="1" stop-color="#131f2b"/>
+    </linearGradient>
+
+    <radialGradient id="glow" cx="0.14" cy="0.80" r="0.66">
+      <stop offset="0" stop-color="#009688" stop-opacity="0.36"/>
+      <stop offset="0.45" stop-color="#00897b" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#009688" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14bda9"/>
+      <stop offset="1" stop-color="#00897b"/>
+    </linearGradient>
+
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="1" stop-color="#dcfffa" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.6" cy="1.6" r="1.6" fill="#ffffff" fill-opacity="0.05"/>
+    </pattern>
+
+    <!-- dissolve the ghost mark toward the right edge instead of cutting it -->
+    <linearGradient id="ghostFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="0.62" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="ghostMask">
+      <rect x="0" y="0" width="1280" height="640" fill="url(#ghostFade)"/>
+    </mask>
+  </defs>
+
+  <!-- base -->
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+
+  <!-- hairline frame -->
+  <rect x="0.5" y="0.5" width="1279" height="639" fill="none" stroke="#ffffff" stroke-opacity="0.06"/>
+
+  <!-- oversized ghost book, dissolving off the right edge -->
+  <g mask="url(#ghostMask)" opacity="0.10">
+    <g transform="translate(1006,138) scale(15)">
+      <g transform="translate(24,0) scale(-1,1)">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" fill="none" stroke="#5ff0dd" stroke-width="1.6"
+              stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="none"
+              stroke="#5ff0dd" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- logo tile -->
+  <rect x="80" y="196" width="168" height="168" rx="39" fill="url(#tile)"/>
+  <rect x="80" y="196" width="168" height="168" rx="39" fill="none" stroke="#ffffff" stroke-opacity="0.24"/>
+  <path d="M119 196h90a39 39 0 0 1 39 39v16c-59 10-121 10-179 0v-16a39 39 0 0 1 39-39z"
+        fill="url(#fade)"/>
+  <g transform="translate(117,233) scale(3.3)">
+    <g transform="translate(24,0) scale(-1,1)">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" fill="none" stroke="url(#mark)" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" fill="none"
+            stroke="url(#mark)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- wordmark -->
+  <text x="292" y="288" font-family="Inter, Inter Display, sans-serif" font-size="96"
+        font-weight="800" letter-spacing="-2.6" fill="#ffffff">DocsForge</text>
+
+  <!-- tagline -->
+  <text x="296" y="346" font-family="Inter, sans-serif" font-size="29" font-weight="450"
+        letter-spacing="-0.3" fill="#ffffff" fill-opacity="0.70">One package. Zero CDN calls. Write Markdown, done.</text>
+
+  <!-- install pill -->
+  <g transform="translate(294,374)">
+    <rect x="0" y="0" width="348" height="48" rx="24" fill="#ffffff" fill-opacity="0.06"/>
+    <rect x="0.5" y="0.5" width="347" height="47" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+    <circle cx="25" cy="24" r="4.5" fill="#2dd4bf"/>
+    <text x="43" y="32" font-family="'Roboto Mono', ui-monospace, monospace" font-size="19"
+          fill="#8ff0e2">pip install docsforge</text>
+  </g>
+
+  <!-- footer meta -->
+  <text x="80" y="544" font-family="Inter, sans-serif" font-size="20" fill="#ffffff"
+        fill-opacity="0.52">Drop-in replacement for MkDocs + Material</text>
+  <g transform="translate(80,564)">
+    <rect x="0" y="0" width="7" height="7" rx="2" fill="#009688" fill-opacity="0.95"/>
+    <text x="18" y="8" font-family="Inter, sans-serif" font-size="17" fill="#ffffff"
+          fill-opacity="0.42" letter-spacing="0.7">SEARCH · TAGS · BLOG · i18n · PWA</text>
+  </g>
+</svg>
