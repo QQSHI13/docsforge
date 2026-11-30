@@ -34,7 +34,10 @@ jobs:
           python-version: '3.13'
 
       - name: Install DocsForge
-        run: pip install .
+        # docsforge.yml enables the social plugin, which needs pillow and
+        # cairosvg. Without the extra the plugin warns and emits no cards, so
+        # every page shipped with no og:image at all.
+        run: pip install '.[social]'
 
       - name: Build site
         run: cd docs && docsforge build
