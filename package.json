@@ -27,7 +27,7 @@
     "lucide-static": "^1.80.0",
     "material-design-color": "^2.3.2",
     "material-shadows": "^3.0.1",
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "postcss": "^8.5.33",
     "postcss-cli": "^12.0.0",
     "postcss-inline-svg": "^6.0.0",
