@@ -264,16 +264,6 @@ No configuration needed. Works offline after the first visit.
 
 ---
 
-## Keywords
-
-**DocsForge is a drop-in replacement for:** MkDocs, Material for MkDocs.
-
-**Use DocsForge for:** Python project documentation, API docs, technical documentation, knowledge bases, blogs, product docs, internal wikis, open-source project sites, bilingual English/Chinese documentation, offline documentation.
-
-**Features:** static site generator, markdown documentation, material design theme, dark mode, offline support, PWA, KaTeX math, Mermaid diagrams, TikZ diagrams, built-in search, tags, blogging, privacy-focused, no CDN calls in the browser, self-hosted fonts, vendored dependencies, bilingual documentation.
-
----
-
 ## Changelog
 
 See the [full changelog](https://qqshi13.github.io/docsforge/changelog/) in the documentation.
