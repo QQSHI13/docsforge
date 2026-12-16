@@ -259,7 +259,7 @@
     "diff": "^9.0.0",
     "glob": "^14.0.7",
     "serialize-javascript": "^7.0.5",
-    "minimatch": "^11.0.9"
+    "minimatch": "^11.0.10"
   },
   "repository": {
     "type": "git",
