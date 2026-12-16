@@ -1786,7 +1786,7 @@ Bugs found while writing the test suite:
 
 ### Added
 
-- **Vendored mkdocs + Material** — Self-contained, no external dependencies
+- **Vendored ProperDocs + Material** — Self-contained, no external dependencies
 - **GitHub Pages deployment** — GitHub Actions workflow for auto-deployment
 - **PyPI publishing** — Automated releases via GitHub Actions
 

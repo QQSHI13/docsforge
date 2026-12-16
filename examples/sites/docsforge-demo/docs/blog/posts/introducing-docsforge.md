@@ -13,7 +13,7 @@ Today I'm launching **DocsForge** — a self-contained documentation engine.
 
 ## What is DocsForge?
 
-DocsForge is a fork of MkDocs + Material for MkDocs with all dependencies vendored. Install once, document forever.
+DocsForge is a fork of ProperDocs + Material for MkDocs with all dependencies vendored. Install once, document forever.
 
 ## Features
 

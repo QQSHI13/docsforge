@@ -1534,7 +1534,7 @@ DocsForge 13 是正确性与性能的大版本。下面内容已在 13.0.0b1–b
 
 ### 新增
 
-- **Vendored mkdocs + Material** — 自包含，无外部依赖
+- **Vendored ProperDocs + Material** — 自包含，无外部依赖
 - **GitHub Pages 部署** — 用于自动部署的 GitHub Actions 工作流
 - **PyPI 发布** — 通过 GitHub Actions 自动发布
 

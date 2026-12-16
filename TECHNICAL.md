@@ -16,7 +16,7 @@ package:
 Markdown + docsforge.yml
         │
         ▼
-docsforge/ (Python engine: ProperDocs/MkDocs fork + core plugins)
+docsforge/ (Python engine: ProperDocs fork + core plugins)
         │
         ▼
 rendered pages + static assets

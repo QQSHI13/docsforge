@@ -11,7 +11,7 @@
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://qqshi13.github.io/docsforge/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**DocsForge** is a self-contained, actively-maintained documentation engine — a vendored ProperDocs/MkDocs engine plus the Material theme, plugins, search, math, diagrams, and offline support in a single Python package. If your docs are on MkDocs + Material for MkDocs today, DocsForge is a candidate drop-in replacement.
+**DocsForge** is a self-contained, actively-maintained documentation engine — a vendored ProperDocs engine plus the Material theme, plugins, search, math, diagrams, and offline support in a single Python package. If your docs are on MkDocs + Material for MkDocs today, DocsForge is a candidate drop-in replacement.
 
 **[Documentation](https://qqshi13.github.io/docsforge/)** | **[PyPI](https://pypi.org/project/docsforge/)** | **[GitHub](https://github.com/QQSHI13/docsforge)** | **[Migrate from MkDocs](#migrating-from-mkdocs)**
 
@@ -116,7 +116,7 @@ pip install docsforge
 ```
 
 You get:
-- **Engine** — ProperDocs/MkDocs fork, vendored and maintained (no longer tracks upstream, so it can evolve independently)
+- **Engine** — ProperDocs fork, vendored and maintained (no longer tracks upstream, so it can evolve independently)
 - **Theme** — Material for MkDocs, fully included
 - **Plugins** — 9 built-in: search, tags, blog, info, meta, minify, privacy, i18n, social
 - **Markdown** — 39 extensions pre-configured (36 default + 3 built-in, pymdownx + python-markdown)

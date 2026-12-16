@@ -2,7 +2,7 @@
 
 Thank you for your interest in improving DocsForge!
 
-DocsForge is a self-contained documentation engine: a vendored ProperDocs/MkDocs
+DocsForge is a self-contained documentation engine: a vendored ProperDocs
 engine + the Material for MkDocs theme, all plugins, all Markdown extensions,
 KaTeX, Pygments, icons, fonts, and a service worker — one package, one command,
 zero CDN calls.
