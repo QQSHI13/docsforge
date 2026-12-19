@@ -83,8 +83,8 @@ importers:
         specifier: ^1.108.2
         version: 1.108.2
       simple-icons:
-        specifier: ^16.39.0
-        version: 16.39.0
+        specifier: ^16.41.0
+        version: 16.41.0
       svgo:
         specifier: ^4.1.0
         version: 4.1.0
@@ -1202,8 +1202,8 @@ packages:
   select@1.1.2:
     resolution: {integrity: sha512-OwpTSOfy6xSs1+pwcNrv0RBMOzI39Lp3qQKUTPVVPRjCdNa5JH/oPRiqsesIskK8TVgmRiHwO4KXlV2Li9dANA==}
 
-  simple-icons@16.39.0:
-    resolution: {integrity: sha512-LHSABBcOUtTnBTclT0cNigYQkcYrJQONMD3E3FTIfkg3i2BOH7y8U8dYJapwxODMLgK5QRNlmKGzLZF1gLE6mQ==}
+  simple-icons@16.41.0:
+    resolution: {integrity: sha512-29nOUWjDlGmcPn2IOPbYRsvDDPnQgtI3WHv2Fm/BD4eVe8rtdf+h07v4rAEco0B/jx9H3vsFjPbKZzrbzs/xbQ==}
     engines: {node: '>=0.12.18'}
 
   slash@5.1.0:
@@ -2314,7 +2314,7 @@ snapshots:
 
   select@1.1.2: {}
 
-  simple-icons@16.39.0: {}
+  simple-icons@16.41.0: {}
 
   slash@5.1.0: {}
 
