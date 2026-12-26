@@ -22,6 +22,13 @@
   cache-first, which is what made updated assets appear to need a hard refresh.
   Pages now unregister workers scoped inside the site and drop the
   `docsforge-*` caches.
+- **The repository block sat flush against the right edge** — the header only
+  pads 4px, and the start gutter (16px) comes from the logo button's own margin
+  and padding; there was no equivalent on the end side. Below ~1250px viewport
+  width — the point where the 1220px grid stops being centered, e.g. beside
+  Chrome's vertical tab strip — the module touched the window edge while the
+  content column kept its 16px gutter. It now gets a 12px end margin, so
+  4 + 12 = 16px, matching the content.
 
 ## [13.1.0b1] — 2026-10-30
 
