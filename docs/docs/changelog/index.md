@@ -29,6 +29,14 @@
   Chrome's vertical tab strip — the module touched the window edge while the
   content column kept its 16px gutter. It now gets a 12px end margin, so
   4 + 12 = 16px, matching the content.
+- **Vendored CSS was served without its `.css` extension** — `fetch_bytes`
+  copied the response headers into a plain dict, so they kept the wire casing
+  (`Content-Type`), while the privacy plugin looked up `content-type` and
+  always got `""`. No MIME type meant no extension appended, so the file was
+  written as `…/css.c1fcd9e7` and the host served it as
+  `application/octet-stream`; the browser then refused it under strict MIME
+  checking. A warm cache hid this, because the extension was already on disk.
+  Header names are now lowercased on the way into the copy.
 
 ## [13.1.0b1] — 2026-10-30
 

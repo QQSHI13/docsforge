@@ -129,7 +129,9 @@ def fetch_bytes(
     Pass *session* to fetch through an existing `requests` session (connection
     reuse); without one, the module-level `requests.get` is used. If
     *response_headers* is given, the final response's headers are copied into
-    it - callers that need the content type to name the downloaded file use it.
+    it with lowercased names - `requests` hands back a `CaseInsensitiveDict`,
+    but the copy is a plain `dict`, so callers must not depend on the wire
+    casing. Look up `content-type`, not `Content-Type`.
     """
     get = requests.get if session is None else session.get
 
@@ -160,7 +162,10 @@ def fetch_bytes(
             except Exception as error:
                 raise FetchError(f"Couldn't retrieve {current}: {error}") from error
             if response_headers is not None:
-                response_headers.update(res.headers)
+                # `res.headers` is case-insensitive, but this target is a plain
+                # dict: normalise the names, or a caller's `headers["content-type"]`
+                # silently misses the wire casing (`Content-Type`) and reads "".
+                response_headers.update({k.lower(): v for k, v in res.headers.items()})
             return _read_body(res, current, max_bytes, end, deadline)
         finally:
             # Always release the connection, including on the early exits

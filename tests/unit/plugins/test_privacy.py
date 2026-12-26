@@ -194,6 +194,32 @@ class TestFetchRedirectValidation:
         file = self._make_file(tmp_path, "https://example.com/app.js")
         assert plugin._fetch(file, config=SimpleNamespace()) is True
 
+    def test_content_type_found_regardless_of_header_case(self, tmp_path, monkeypatch):
+        """A real `requests` response spells it `Content-Type`; the copy
+        fetch_bytes fills is a plain dict, so the lookup must not depend on
+        the wire casing. A miss meant no extension was appended, and the
+        deployed CSS came back as application/octet-stream."""
+        from requests.structures import CaseInsensitiveDict
+
+        plugin = PrivacyPlugin()
+        plugin.load_config({"cache_dir": str(tmp_path / "cache")})
+        plugin.on_config(SimpleNamespace(site_url="https://example.com/", concurrency=1))
+
+        response = _FakeResponse(
+            200,
+            CaseInsensitiveDict({"Content-Type": "text/css; charset=utf-8"}),
+            b"body{}",
+            url="https://fonts.googleapis.com/css",
+        )
+
+        def fake_get(url, **kwargs):
+            return response
+
+        monkeypatch.setattr(privacy_mod.requests, "get", fake_get)
+        file = self._make_file(tmp_path, "https://fonts.googleapis.com/css")
+        assert plugin._fetch(file, config=SimpleNamespace()) is True
+        assert file.dest_uri.endswith(".css"), file.dest_uri
+
 
 class TestExcludePatterns:
     """assets_include/exclude match host/path and bare host (fnmatch)."""
