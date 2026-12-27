@@ -22,9 +22,25 @@ markdown_extensions:
 ```
 
 !!! note "Vendored"
-    Mermaid is bundled with DocsForge, so **readers make no CDN calls** — the
+    Mermaid 13 is bundled with DocsForge, so **readers make no CDN calls** — the
     diagram library loads from your own domain. External assets referenced by
     your content are fetched at build time if needed.
+
+!!! info "Mermaid 13"
+    DocsForge ships Mermaid 13 with its native look and fast layout engine.
+    Diagrams adapt automatically to Material's color scheme and accent
+    color — switching between light and dark palettes updates diagrams
+    instantly.
+
+    A few label behaviors changed from Mermaid 12:
+
+    - Labels render as SVG text rather than HTML: `<b>`, `<i>`, `<br>`, `<sub>`,
+      `<sup>` and links work directly, while arbitrary HTML (`<span>`, `<div>`)
+      is shown as text. Write `**bold**` or wrap in backticks-quotes `` "`**text**`" ``
+      for Markdown labels.
+    - LaTeX math (`$$…$$`), `fa:fa-…` Font Awesome icons and `click … callback`
+      callbacks require Mermaid 13's optional plugins and are not included in
+      the base bundle.
 
 ---
 

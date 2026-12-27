@@ -37,6 +37,14 @@
 
 ### 变更
 
+- **Mermaid 从 12.4.1 升级至 13.0.0** —— 图表采用 Mermaid 13 的原生几何外观、
+  SVG 文本标签和快得多的渲染引擎。样式改为通过 Material 的 `--mermaid-*`
+  CSS 变量和少量 Shadow DOM 表面样式（替代已被移除的 `themeCSS`）提供，因此在
+  切换浅色/深色配色或强调色时图表无需重新渲染即可立即换色。内置继续使用 Mermaid
+  的单文件经典包 `mermaid.min.js`（包含全部 34 种内置图表，无懒加载分块），离线
+  和 Service Worker 缓存照常工作。注意：Mermaid 13 的标签里任意 HTML
+  （`<span>`、`<div>`）会按文本显示（`<b>`、`<br>`、`<i>` 和 Markdown 字符串
+  仍可用），数学公式（`$$…$$`）、`fa:` 图标和 `click` 回调依赖未打包的可选插件。
 - **TikZ 编译现在需要显式设置 `tikz: true`** —— 此前不设置 `tikz` 也会自动编译
   含 `\begin{tikzpicture}`（或位于 `tikz/` 目录）的 `.tex` 文件。如果项目此前
   依赖该默认行为，请在 `docsforge.yml` 中加上 `tikz: true`；已提交预生成
@@ -44,6 +52,11 @@
 
 ### 修复
 
+- **PDF 导出能正确渲染 Mermaid 图表** —— 在 `file://` 下 Chromium 对
+  `route.continue_()` 的子资源加载会被拒绝（移除本地文件访问参数后），脚本
+  根本没加载，PDF 里嵌入的是原始 Mermaid 源码。现在站点内的本地文件直接从
+  磁盘 `fulfill`（保留目录包含校验），并用代码块的 `textContent`（而非带
+  `<code>` 标签的 `innerHTML`）渲染图表。
 - **加入 `exclude_docs` / `draft_docs` 的页面残留在 `site/`** —— 增量构建把后来
   设为排除或草稿的页面和静态文件留在了 `site/`。现在孤儿清理只保护当前包含
   级别内的输出，并在 `use_directory_urls` 切换时清理旧布局残留。

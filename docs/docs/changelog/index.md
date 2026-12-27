@@ -46,6 +46,17 @@
 
 ### Changed
 
+- **Mermaid upgraded from 12.4.1 to 13.0.0** — diagrams now use Mermaid 13's
+  native geometry, SVG text labels and much faster rendering engine. Styling
+  moves from the removed `themeCSS` option to Material `--mermaid-*` CSS
+  variables and small Shadow DOM surface rules, so diagrams adapt instantly
+  when switching between light and dark palettes or accent colors without
+  re-rendering. Mermaid's classic single-file `mermaid.min.js` bundle (all 34
+  first-party diagram types, no lazy chunks) is vendored so offline and
+  service-worker caching keep working. Note: in Mermaid 13 arbitrary HTML in
+  labels (`<span>`, `<div>`) renders as text (`<b>`, `<br>`, `<i>` and Markdown
+  strings still work), and math (`$$…$$`), `fa:` icons and `click` callbacks
+  need optional plugins that are not bundled.
 - **TikZ compilation now requires `tikz: true`** — previously an unset `tikz`
   compiled `.tex` files containing `\begin{tikzpicture}` (or in `tikz/`)
   automatically. To keep compiling TikZ diagrams in a project that relied on
@@ -54,6 +65,12 @@
 
 ### Fixed
 
+- **PDF export renders Mermaid diagrams** — under `file://` Chromium refused
+  page subresources with `route.continue_()` (since local-file access flags were
+  removed), so scripts never loaded and PDFs embedded raw Mermaid source code.
+  Local site files are now fulfilled directly from disk (containment checked),
+  and Mermaid renders from the code block's `textContent` (not `innerHTML` which
+  includes `<code>` tags).
 - **Excluded or draft pages stayed published in `site/`** — adding a page or
   static file to `exclude_docs` or `draft_docs` and rebuilding incrementally
   left its previously built HTML/asset in `site/`. Orphan cleanup now protects

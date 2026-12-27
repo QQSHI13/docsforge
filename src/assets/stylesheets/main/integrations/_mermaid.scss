@@ -4,36 +4,60 @@
 
 // Mermaid variables
 :root > * {
+  // Legacy aliases kept for theme overrides / user CSS
   --md-mermaid-font-family:            var(--md-text-font-family), sans-serif;
-
-  // General colors
   --md-mermaid-edge-color:             var(--md-code-fg-color);
   --md-mermaid-node-bg-color:          var(--md-accent-fg-color--transparent);
   --md-mermaid-node-fg-color:          var(--md-accent-fg-color);
   --md-mermaid-label-bg-color:         var(--md-default-bg-color);
   --md-mermaid-label-fg-color:         var(--md-code-fg-color);
 
+  // Mermaid 13 theme variables (--mermaid-* are read directly by rendered SVGs
+  // via presentation attributes, so changing palette/accent updates live SVGs
+  // without re-rendering; themeCSS and look were removed in Mermaid 13).
+  --mermaid-fontFamily:                var(--md-mermaid-font-family);
+  --mermaid-fontSize:                  14px;
+  --mermaid-background:                var(--md-mermaid-label-bg-color);
+  --mermaid-lineColor:                 var(--md-mermaid-edge-color);
+  --mermaid-primaryColor:              var(--md-mermaid-node-bg-color);
+  --mermaid-mainBkg:                   var(--md-mermaid-node-bg-color);
+  --mermaid-primaryBorderColor:        var(--md-mermaid-node-fg-color);
+  --mermaid-nodeBorder:                var(--md-mermaid-node-fg-color);
+  --mermaid-primaryTextColor:          var(--md-mermaid-label-fg-color);
+  --mermaid-nodeTextColor:             var(--md-mermaid-label-fg-color);
+  --mermaid-textColor:                 var(--md-mermaid-label-fg-color);
+  --mermaid-edgeLabelBackground:       var(--md-mermaid-label-bg-color);
+  --mermaid-clusterBkg:                var(--md-mermaid-label-bg-color);
+  --mermaid-clusterBorder:             var(--md-mermaid-node-fg-color);
+  --mermaid-titleColor:                var(--md-mermaid-label-fg-color);
+  --mermaid-dropShadow:                none;
+
   // Sequence diagram colors
-  --md-mermaid-sequence-actor-bg-color:      var(--md-mermaid-label-bg-color);
-  --md-mermaid-sequence-actor-fg-color:      var(--md-mermaid-label-fg-color);
-  --md-mermaid-sequence-actor-border-color:  var(--md-mermaid-node-fg-color);
-  --md-mermaid-sequence-actor-line-color:    var(--md-default-fg-color--lighter);
-  --md-mermaid-sequence-actorman-bg-color:   var(--md-mermaid-label-bg-color);
-  --md-mermaid-sequence-actorman-line-color: var(--md-mermaid-node-fg-color);
-  --md-mermaid-sequence-box-bg-color:        var(--md-mermaid-node-bg-color);
-  --md-mermaid-sequence-box-fg-color:        var(--md-mermaid-edge-color);
-  --md-mermaid-sequence-label-bg-color:      var(--md-mermaid-node-bg-color);
-  --md-mermaid-sequence-label-fg-color:      var(--md-mermaid-node-fg-color);
-  --md-mermaid-sequence-loop-bg-color:       var(--md-mermaid-node-bg-color);
-  --md-mermaid-sequence-loop-fg-color:       var(--md-mermaid-edge-color);
-  --md-mermaid-sequence-loop-border-color:   var(--md-mermaid-node-fg-color);
-  --md-mermaid-sequence-message-fg-color:    var(--md-mermaid-edge-color);
-  --md-mermaid-sequence-message-line-color:  var(--md-mermaid-edge-color);
-  --md-mermaid-sequence-note-bg-color:       var(--md-mermaid-label-bg-color);
-  --md-mermaid-sequence-note-fg-color:       var(--md-mermaid-edge-color);
-  --md-mermaid-sequence-note-border-color:   var(--md-mermaid-label-fg-color);
-  --md-mermaid-sequence-number-bg-color:     var(--md-mermaid-node-fg-color);
-  --md-mermaid-sequence-number-fg-color:     var(--md-accent-bg-color);
+  --mermaid-actorBkg:                  var(--md-mermaid-label-bg-color);
+  --mermaid-actorBorder:               var(--md-mermaid-node-fg-color);
+  --mermaid-actorTextColor:            var(--md-mermaid-label-fg-color);
+  --mermaid-actorLineColor:            var(--md-default-fg-color--lighter);
+  --mermaid-signalColor:               var(--md-mermaid-edge-color);
+  --mermaid-signalTextColor:           var(--md-mermaid-label-fg-color);
+  --mermaid-noteBkgColor:              var(--md-mermaid-label-bg-color);
+  --mermaid-noteTextColor:             var(--md-mermaid-label-fg-color);
+  --mermaid-noteBorderColor:           var(--md-mermaid-node-fg-color);
+  --mermaid-activationBkgColor:        var(--md-mermaid-node-bg-color);
+  --mermaid-activationBorderColor:     var(--md-mermaid-node-fg-color);
+  --mermaid-labelTextColor:            var(--md-mermaid-label-fg-color);
+  --mermaid-labelBoxBkgColor:          var(--md-mermaid-node-bg-color);
+  --mermaid-loopTextColor:             var(--md-mermaid-label-fg-color);
+}
+
+// Dark (slate) color scheme: lift node surfaces above the page background so
+// blocks stay clearly separated while keeping accent borders and bright text.
+[data-md-color-scheme="slate"] {
+  --mermaid-primaryColor:              var(--md-code-bg-color);
+  --mermaid-mainBkg:                   var(--md-code-bg-color);
+  --mermaid-clusterBkg:                var(--md-default-fg-color--lightest);
+  --mermaid-actorBkg:                  var(--md-code-bg-color);
+  --mermaid-noteBkgColor:              var(--md-code-bg-color);
+  --mermaid-activationBkgColor:        var(--md-mermaid-node-bg-color);
 }
 
 // ----------------------------------------------------------------------------

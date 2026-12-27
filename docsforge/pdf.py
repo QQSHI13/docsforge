@@ -362,7 +362,15 @@ async def _render(site_path: Path, output_path: Path, concurrency: int = 4, cach
                     if parsed.scheme == "file":
                         action, local_file = _resolve_local_request(url, site_path)
                         if action == "continue":
-                            return await route.continue_()
+                            # Fulfill from disk rather than route.continue_():
+                            # without --allow-file-access-from-files Chromium
+                            # refuses file:// subresources via continue_().
+                            local_in_site = site_path / Path(
+                                urllib.parse.unquote(parsed.path)
+                            ).resolve().relative_to(site_path.resolve())
+                            if local_in_site.exists() and _is_within(local_in_site, site_path):
+                                return await route.fulfill(path=str(local_in_site))
+                            return await route.abort()
                         if action == "fulfill" and local_file is not None:
                             return await route.fulfill(path=str(local_file))
                         log.warning(f"Blocked local file outside the site: {parsed.path}")
@@ -387,17 +395,51 @@ async def _render(site_path: Path, output_path: Path, concurrency: int = 4, cach
                     # "load" is enough — external requests are blocked, local assets
                     # load instantly from the file system.
                     await tab.goto(url, wait_until="networkidle")
-                    # Force Mermaid to render (doesn't auto-init from file://)
+                    # Under file:// Material's fetch-based document$ loader does
+                    # not mount Mermaid, so load the vendored bundle from disk
+                    # and render un-mounted <pre class="mermaid"> blocks via
+                    # render(id, textContent) — mermaid.run() reads innerHTML,
+                    # which includes the inner <code> tag of superfences output.
+                    mermaid_js = site_path / "assets" / "javascripts" / "mermaid.min.js"
                     try:
-                        await tab.evaluate("""() => {
-                            const els = document.querySelectorAll('.mermaid');
-                            if (els.length > 0 && typeof mermaid !== 'undefined') {
-                                mermaid.run({ nodes: Array.from(els) }).catch(() => {});
-                            }
-                        }""")
-                        await tab.wait_for_function(
-                            "() => document.querySelectorAll('.mermaid').length === 0",
-                        )
+                        if (
+                            await tab.locator("pre.mermaid").count() > 0
+                            and not await tab.evaluate("() => typeof window.mermaid !== 'undefined'")
+                            and mermaid_js.is_file()
+                            and _is_within(mermaid_js, site_path)
+                        ):
+                            # Disable Mermaid's startOnLoad synchronously as the
+                            # global is assigned: the classic CDN bundle schedules
+                            # an auto-run that reads innerHTML (including <code>).
+                            await tab.evaluate("""() => {
+                                Object.defineProperty(window, 'mermaid', {
+                                    configurable: true,
+                                    set(v) {
+                                        if (v && typeof v === 'object') {
+                                            v.startOnLoad = false;
+                                        }
+                                        Object.defineProperty(window, 'mermaid', {
+                                            value: v, writable: true, configurable: true,
+                                        });
+                                    },
+                                });
+                            }""")
+                            await tab.add_script_tag(path=str(mermaid_js))
+                            await tab.evaluate("""async () => {
+                                if (typeof window.mermaid === 'undefined') return;
+                                window.mermaid.startOnLoad = false;
+                                await window.mermaid.initialize({ startOnLoad: false });
+                                const els = Array.from(document.querySelectorAll('pre.mermaid:not([data-processed])'));
+                                for (const [i, el] of els.entries()) {
+                                    try {
+                                        const code = el.querySelector('code');
+                                        const text = (code ? code.textContent : el.textContent) || '';
+                                        const res = await window.mermaid.render(`__pdf_mermaid_${i}`, text);
+                                        el.setAttribute('data-processed', 'true');
+                                        el.innerHTML = res.svg;
+                                    } catch (e) { /* keep source on render error */ }
+                                }
+                            }""")
                     except Exception:
                         log.debug("Mermaid rendering failed", exc_info=True)
                     # Expand tooltips for PDF (show hover content inline)

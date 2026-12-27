@@ -241,10 +241,6 @@ def build_typescript() -> None:
             "--platform=browser",
             "--jsx-factory=h",
             "--jsx-fragment=Fragment",
-            # material imports mermaid's index.css as a string (themeCSS option);
-            # without the text loader it gets extracted to a stray bundle.min.css
-            # and mermaid theming breaks.
-            "--loader:.css=text",
         ])
 
 
@@ -576,11 +572,12 @@ def copy_katex() -> None:
 
 
 def copy_mermaid() -> None:
-    """Copy Mermaid (min.js) from node_modules.
+    """Copy Mermaid (classic single-file mermaid.min.js) from node_modules.
 
-    Vendored so diagrams render offline and the SW can cache the script. The
-    theme's base.html exposes the local URL via window.docsforge.mermaidUrl;
-    the bundle falls back to a CDN only if that global is missing.
+    Mermaid 13's mermaid.min.js is a self-contained classic IIFE bundle with
+    all 34 first-party diagram types and no lazy chunks, so a single file
+    keeps working offline and from `file://` (unlike mermaid.esm.min.mjs).
+    Vendored so diagrams render offline and the SW can cache the script.
     """
     src = NODE_MODULES / "mermaid" / "dist" / "mermaid.min.js"
     dst = OUT / "assets" / "javascripts" / "mermaid.min.js"
