@@ -129,9 +129,12 @@ export function mountMermaid(
       const style = document.createElement("style")
       style.textContent = MERMAID_SHADOW_CSS
       shadow.appendChild(style)
-      const content = document.createElement("div")
-      content.innerHTML = svg
-      shadow.appendChild(content)
+      /* Parse SVG as an XML document and import its root node — avoids
+         assigning untrusted strings through innerHTML. */
+      const parsed = new DOMParser().parseFromString(svg, "image/svg+xml")
+      if (!parsed.querySelector("parsererror") && parsed.documentElement) {
+        shadow.appendChild(document.importNode(parsed.documentElement, true))
+      }
 
       /* Replace code block with diagram and bind functions */
       el.replaceWith(host)
