@@ -120,25 +120,21 @@ export function mountMermaid(
     host.setAttribute("data-processed", "true")
     const text = el.textContent
 
-    /* Render and inject diagram */
+    /* Render and inject diagram via Mermaid 13's mount() API into a closed
+       ShadowRoot — no string-to-HTML sink in the page. */
+    const shadow = host.attachShadow({ mode: "closed" })
     try {
-      const { svg, fn } = await mermaid.render(id, text)
+      const handle = mermaid.mount(shadow, text, { id })
+      await handle.ready
+      if (handle.error) throw handle.error
 
-      /* Create a shadow root and inject diagram */
-      const shadow = host.attachShadow({ mode: "closed" })
+      /* mount() clears its target container, so surface rules come after */
       const style = document.createElement("style")
       style.textContent = MERMAID_SHADOW_CSS
       shadow.appendChild(style)
-      /* Parse SVG as an XML document and import its root node — avoids
-         assigning untrusted strings through innerHTML. */
-      const parsed = new DOMParser().parseFromString(svg, "image/svg+xml")
-      if (!parsed.querySelector("parsererror") && parsed.documentElement) {
-        shadow.appendChild(document.importNode(parsed.documentElement, true))
-      }
 
       /* Replace code block with diagram and bind functions */
       el.replaceWith(host)
-      fn?.(shadow)
     } catch (err) {
       /* Leave the code block in place and report the error — never blank the page */
       console.error(`Mermaid diagram failed to render (${id}):`, err)
