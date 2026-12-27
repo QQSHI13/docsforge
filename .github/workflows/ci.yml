@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install ruff
-        run: pip install 'ruff==0.17.6'
+        run: pip install 'ruff==0.17.8'
       - name: Lint
         run: ruff check --output-format=github .
 
