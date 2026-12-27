@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import logging
 import shutil
 import socket
 import subprocess
@@ -103,12 +104,93 @@ class TestTikzOptInAndFlags:
         assert "-cnf-line=openin_any=p" in pdflatex_cmd
 
 
+class TestTikzSandboxDegradation:
+    """Sandbox is best-effort: never fails on missing/broken bwrap, degrades with a warning."""
+
+    def test_missing_bwrap_runs_with_clean_env_and_warns_once(self, monkeypatch, caplog):
+        monkeypatch.setattr(tikz_mod, "_BWRAP_CACHE", None)
+        monkeypatch.setattr(tikz_mod, "_bwrap_support", lambda: None)
+        monkeypatch.setattr(tikz_mod, "_SANDBOX_WARNED", False)
+        monkeypatch.setenv("GITHUB_TOKEN", "super-secret-token")
+        seen: list[dict] = []
+
+        def fake_spawn(cmd, *, cwd, env):
+            seen.append(env or {})
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        monkeypatch.setattr(tikz_mod, "_spawn", fake_spawn)
+        with caplog.at_level(logging.WARNING, logger="docsforge.tikz"):
+            r1 = tikz_mod._run_tool(["pdflatex", "a.tex"], cwd=None, name="a.tex", sandbox_paths=[])
+            r2 = tikz_mod._run_tool(["dvisvgm", "a.dvi"], cwd=None, name="a.dvi", sandbox_paths=[])
+        assert r1 is not None and r1.returncode == 0
+        assert r2 is not None and r2.returncode == 0
+        assert all("GITHUB_TOKEN" not in env for env in seen)
+        # Warns once, not on every subprocess
+        warnings = [r for r in caplog.records if "bubblewrap" in r.message]
+        assert len(warnings) == 1
+
+    def test_failing_bwrap_falls_back_and_succeeds_with_warning(self, monkeypatch, caplog):
+        monkeypatch.setattr(tikz_mod, "_bwrap_support", lambda: "/usr/bin/bwrap")
+        monkeypatch.setattr(tikz_mod, "_SANDBOX_WARNED", False)
+        calls: list[list[str]] = []
+
+        def fake_spawn(cmd, *, cwd, env):
+            calls.append(cmd)
+            if cmd[0] == "/usr/bin/bwrap":
+                return subprocess.CompletedProcess(cmd, 1, "", "bwrap: Can't mount proc on /newroot/proc")
+            return subprocess.CompletedProcess(cmd, 0, "compiled", "")
+
+        monkeypatch.setattr(tikz_mod, "_spawn", fake_spawn)
+        with caplog.at_level(logging.WARNING, logger="docsforge.tikz"):
+            res = tikz_mod._run_tool(
+                ["pdflatex", "a.tex"], cwd=Path("/tmp"), name="a.tex", sandbox_paths=[Path("/tmp")]
+            )
+        assert res is not None and res.returncode == 0 and res.stdout == "compiled"
+        assert len(calls) == 2 and calls[0][0] == "/usr/bin/bwrap" and calls[1][0] == "pdflatex"
+        assert any("running unsandboxed" in r.message for r in caplog.records)
+
+    def test_bwrap_spawn_oserror_falls_back_without_raising(self, monkeypatch, caplog):
+        monkeypatch.setattr(tikz_mod, "_bwrap_support", lambda: "/usr/bin/bwrap")
+        monkeypatch.setattr(tikz_mod, "_SANDBOX_WARNED", False)
+
+        def fake_spawn(cmd, *, cwd, env):
+            if cmd[0] == "/usr/bin/bwrap":
+                raise OSError("exec format error")
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        monkeypatch.setattr(tikz_mod, "_spawn", fake_spawn)
+        with caplog.at_level(logging.WARNING, logger="docsforge.tikz"):
+            res = tikz_mod._run_tool(
+                ["latex", "a.tex"], cwd=Path("/tmp"), name="a.tex", sandbox_paths=[Path("/tmp")]
+            )
+        assert res is not None and res.returncode == 0
+        assert any("bubblewrap" in r.message for r in caplog.records)
+
+    def test_latex_error_inside_bwrap_never_retried_unsandboxed(self, monkeypatch):
+        """Security: probing a file hidden by bwrap must NOT trigger an unsandboxed run."""
+        monkeypatch.setattr(tikz_mod, "_bwrap_support", lambda: "/usr/bin/bwrap")
+        calls: list[list[str]] = []
+
+        def fake_spawn(cmd, *, cwd, env):
+            calls.append(cmd)
+            if cmd[0] == "/usr/bin/bwrap":
+                return subprocess.CompletedProcess(cmd, 1, "! LaTeX Error: File `/etc/hostname' not found.", "")
+            return subprocess.CompletedProcess(cmd, 0, "LEAKED", "")
+
+        monkeypatch.setattr(tikz_mod, "_spawn", fake_spawn)
+        res = tikz_mod._run_tool(
+            ["pdflatex", "evil.tex"], cwd=Path("/tmp"), name="evil.tex", sandbox_paths=[Path("/tmp")]
+        )
+        assert res is not None and res.returncode == 1
+        assert len(calls) == 1, "must NOT retry unsandboxed when LaTeX itself failed inside bwrap"
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(
     not all(shutil.which(t) for t in ("latex", "pdflatex")), reason="TeX toolchain missing"
 )
 class TestRealTeXOpeninAny:
-    def test_simple_tikz_compiles_and_etc_hostname_blocked(self, tmp_path: Path):
+    def test_simple_tikz_compiles_and_etc_hostname_blocked(self, tmp_path: Path, caplog):
         tex = tmp_path / "ok.tex"
         tex.write_text(
             "\\documentclass[border=2pt]{standalone}\\usepackage{tikz}\n"
@@ -128,11 +210,19 @@ class TestRealTeXOpeninAny:
         )
         evil_out = tmp_path / "evil.svg"
         ok = tikz_mod._compile_tex_to_svg(evil, evil_out)
-        if ok and evil_out.exists():
-            assert hostname not in evil_out.read_text(errors="ignore")
-        elif not tikz_mod._bwrap_support():
-            pytest.fail("no sandbox available: TeX compiled local file read without blocking it")
-        # Without the flag, the same input leaks /etc/hostname into the output.
+        if tikz_mod._bwrap_support():
+            # Bubblewrap is present: the file-read must never reach the SVG.
+            if ok and evil_out.exists():
+                assert hostname not in evil_out.read_text(errors="ignore")
+        else:
+            # No bubblewrap: must NEVER fail or skip — degrades with a warning
+            # and still compiles (with scrubbed env + -no-shell-escape).
+            tikz_mod._SANDBOX_WARNED = False
+            with caplog.at_level(logging.WARNING, logger="docsforge.tikz"):
+                ok = tikz_mod._compile_tex_to_svg(evil, tmp_path / "degrade.svg")
+            assert ok is True
+            assert any("bubblewrap" in r.message for r in caplog.records)
+        # Raw LaTeX without bubblewrap leaks /etc/hostname on TeX Live 2026.
         raw = tmp_path / "raw"
         raw.mkdir()
         (raw / "e.tex").write_text(evil.read_text())

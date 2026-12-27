@@ -1,7 +1,12 @@
-"""Optional TikZ diagram compilation to SVG.
+"""Optional TikZ diagram compilation to SVG (opt-in, best-effort sandboxed).
 
-Compiles .tex files containing TikZ diagrams to SVG during the build.
-Requires a LaTeX toolchain (texlive). If not available, warns and skips.
+Only runs when ``tikz: true`` is explicitly set. LaTeX always runs with
+``-no-shell-escape`` and a timeout; on Linux with bubblewrap (``bwrap``)
+available it runs inside a filesystem/network namespace with a scrubbed
+environment. When ``bwrap`` is missing or namespace setup fails, compilation
+NEVER fails due to the sandbox — it degrades to a clean-environment direct
+run and logs a warning once per build (local file reads remain possible then,
+especially on TeX Live 2026 which ignores ``openin_any``).
 """
 
 from __future__ import annotations
@@ -132,16 +137,64 @@ def _sandbox_cmd(cmd: list[str], *, cwd: Path | None, bind_paths: list[Path]) ->
     for bp in dict.fromkeys(Path(p).resolve() for p in bind_paths):
         if bp.exists():
             argv += ["--bind", str(bp), str(bp)]
-    work = str(cwd) if cwd is not None else str(bind_paths[0])
+    work = str(cwd) if cwd is not None else (str(bind_paths[0]) if bind_paths else "/tmp")
+    if Path("/opt").exists():
+        argv += ["--ro-bind", "/opt", "/opt"]
     argv += [
         "--chdir", work,
         "--clearenv",
-        "--setenv", "PATH", "/usr/bin:/bin:/usr/local/bin",
+        "--setenv", "PATH", os.environ.get("PATH", "/usr/bin:/bin:/usr/local/bin"),
         "--setenv", "HOME", work,
         "--setenv", "TMPDIR", "/tmp",
         "--", *cmd,
     ]
     return argv
+
+
+_SANDBOX_WARNED = False
+
+
+def _warn_sandbox_unavailable_once(reason: str) -> None:
+    """Warn once per build that TikZ runs without filesystem namespace isolation."""
+    global _SANDBOX_WARNED  # noqa: PLW0603
+    if not _SANDBOX_WARNED:
+        _SANDBOX_WARNED = True
+        log.warning(
+            f"TikZ running WITHOUT bubblewrap sandbox ({reason}). Diagrams still "
+            "compile with -no-shell-escape, a scrubbed environment and a timeout, "
+            "but LaTeX file reads (\\input/\\openin) are NOT isolated from local "
+            "files (TeX Live 2026 ignores openin_any). Install 'bubblewrap' on "
+            "Linux for full isolation, or only compile trusted .tex files."
+        )
+
+
+def _clean_env(cwd: Path | None) -> dict[str, str]:
+    """Minimal environment for non-sandboxed LaTeX runs.
+
+    Drops tokens/secrets (GITHUB_TOKEN, SSH_AUTH_SOCK, cloud keys) so they
+    cannot be read out of /proc/self/environ by untrusted TeX, while keeping
+    the OS variables LaTeX needs to find its toolchain and dynamic loader.
+    """
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(cwd) if cwd is not None else tempfile.gettempdir(),
+    }
+    for key in ("TMPDIR", "TEMP", "TMP", "SystemRoot", "windir", "LANG", "LC_ALL"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def _spawn(cmd: list[str], *, cwd: Path | None, env: dict[str, str] | None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=TIKZ_TIMEOUT_SECS,
+        check=False,
+        env=env,
+    )
 
 
 def _run_tool(
@@ -151,24 +204,49 @@ def _run_tool(
     name: str,
     sandbox_paths: list[Path] | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
-    """Run a toolchain command under TIKZ_TIMEOUT_SECS.
+    """Run a toolchain command under TIKZ_TIMEOUT_SECS, never failing on sandbox gaps.
 
-    Returns the completed process, or None if it timed out or the executable
-    vanished between the _has_tool check and here. Callers treat None as a
-    compile failure, so a hung diagram degrades to a warning instead of
-    blocking the build.
+    Runs inside bubblewrap when available and working. When bubblewrap is
+    missing (macOS, Windows, slim containers) OR a sandboxed invocation fails
+    to run, degrades gracefully to a normal invocation with a scrubbed
+    environment, ``-no-shell-escape`` and a timeout — logging a warning so the
+    caller always gets a diagram (or a genuine LaTeX result) instead of a skip.
     """
-    if sandbox_paths is not None and cwd is not None:
-        cmd = _sandbox_cmd(cmd, cwd=cwd, bind_paths=sandbox_paths)
+    wrapped: list[str] | None = None
+    if sandbox_paths is not None:
+        bwrap = _bwrap_support()
+        if bwrap:
+            wrapped = _sandbox_cmd(cmd, cwd=cwd, bind_paths=sandbox_paths)
+        else:
+            _warn_sandbox_unavailable_once("bubblewrap not installed or user namespaces disabled")
+
+    if wrapped is not None:
+        try:
+            result = _spawn(wrapped, cwd=cwd, env=None)
+            # ONLY retry unsandboxed when bubblewrap itself failed to set up
+            # the namespace — identified by bwrap's own "bwrap: ..." stderr
+            # error line. NEVER retry on a LaTeX non-zero exit inside bwrap:
+            # a file or path hidden by the sandbox (e.g. /etc/hostname) would
+            # fail inside bwrap and then leak if re-run unsandboxed (sandbox
+            # oracle escape). Genuine LaTeX errors inside bwrap are returned.
+            if result.returncode != 0 and (result.stderr or "").lstrip().startswith("bwrap:"):
+                _warn_sandbox_unavailable_once("bubblewrap namespace setup failed; running unsandboxed")
+            else:
+                return result
+        except (OSError, subprocess.TimeoutExpired) as e:
+            # Only OSError from spawning bwrap itself reaches here safely
+            # because TimeoutExpired would also catch a hanging TeX process:
+            # catch OSError separately and never retry timeouts unsandboxed.
+            if isinstance(e, subprocess.TimeoutExpired):
+                log.warning(
+                    f"{cmd[0]} timed out after {TIKZ_TIMEOUT_SECS}s for {name} (sandboxed); skipping. "
+                    "Set DOCSFORGE_TIKZ_TIMEOUT to raise the limit."
+                )
+                return None
+            _warn_sandbox_unavailable_once("bwrap failed to execute; running unsandboxed")
+
     try:
-        return subprocess.run(
-            cmd,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=TIKZ_TIMEOUT_SECS,
-            check=False,
-        )
+        return _spawn(cmd, cwd=cwd, env=_clean_env(cwd))
     except subprocess.TimeoutExpired:
         log.warning(
             f"{cmd[0]} timed out after {TIKZ_TIMEOUT_SECS}s for {name}; skipping. "

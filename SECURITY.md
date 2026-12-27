@@ -107,6 +107,20 @@ The more context you provide, the faster we can triage:
   does, and your own builds should follow suit.
 - **Pin your dependencies** when deploying — combine DocsForge's version
   pinning with your own lockfile practice.
+- **TikZ compilation (`tikz: true`) is opt-in and best-effort sandboxed** —
+  `tikz` defaults to off so `.tex` files never run through LaTeX without an
+  explicit opt-in. When enabled, DocsForge runs LaTeX with `-no-shell-escape`,
+  a 120s timeout and a scrubbed environment (no `GITHUB_TOKEN` or other
+  secrets), and — on Linux with **bubblewrap (`bwrap`)** available — inside a
+  user/filesystem/network namespace that hides `/home`, `/root` and user
+  files. On macOS, Windows or containers without `bwrap` (or if `bwrap`
+  namespace setup fails), compilation **degrades gracefully with a warning
+  rather than failing the build**: shell-out is still disabled and env vars
+  are scrubbed, but TeX can still read local files via `\input`/`\openin`
+  (TeX Live 2026 ignores `openin_any`). Do not enable `tikz: true` on CI jobs
+  building untrusted pull requests unless `bubblewrap` is installed there, or
+  run the build inside a disposable container. Never pass LaTeX errors that
+  occur *inside* the sandbox to an unsandboxed run.
 
 ## Contact
 

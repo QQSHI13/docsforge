@@ -311,6 +311,39 @@ exclude_docs: |
 
 生成的 SVG 内嵌字体，图表文字保持可选中、可搜索；在最小化 TeX 安装（没有 `texlive-fonts-recommended`）时回退为轮廓路径。
 
+#### 沙箱与安全模型
+
+TikZ 编译始终带有 `-no-shell-escape`（禁止通过 `\write18` 执行 shell 命令）和单进程 120 秒超时（可用 `DOCSFORGE_TIKZ_TIMEOUT` 调整）。为防止 `.tex` 文件读取本地文件（通过 TeX 原生的 `\openin` / `\input`）或环境变量，DocsForge 在环境支持时会用 **bubblewrap（`bwrap`）文件系统命名空间**包装每次 LaTeX 转换：
+
+- 仅将系统/工具链目录（`/usr`、`/lib*`、`/opt`、`/etc/texmf`、`/etc/fonts`、`/var/lib/texmf`）以只读方式挂载。
+- `/home`、`/root`、`/etc`（除 `/etc/texmf`）和 `/var` 被覆盖为空的临时目录，`/tmp` 也是独立的。
+- 命名空间内禁用网络访问，并清空环境变量——只传入 `PATH`、`HOME`（指向临时目录）、`TMPDIR` 和区域设置变量，因此 `GITHUB_TOKEN` 之类的令牌对 TeX 不可见。
+- 只有沙箱的临时目录和输出目录可写。
+
+Bubblewrap 采用 **尽力而为（best-effort）策略，绝不会因此阻塞你的构建**。它不由 DocsForge 自带，也并非每台机器都安装：
+
+| 平台 / 环境 | 运行方式 | 隔离级别 |
+|-------------|---------|---------|
+| 安装了 `bubblewrap` 且启用用户命名空间的 Linux（多数桌面版 Ubuntu/Fedora/Debian） | 在 `bwrap` 沙箱内运行 | 完整的文件系统、网络和环境隔离 |
+| macOS、Windows、精简版 Docker 镜像、禁用了非特权用户命名空间的内核 | 直接运行 LaTeX，但使用**清空过的环境变量**（不含密钥/令牌）、`-no-shell-escape` 与 120 秒超时 | 无本地文件隔离——TeX 可以读取本地文件 |
+| `bwrap` 初始化命名空间失败或无法启动 | 自动在 `bwrap` 之外重试（每次构建记录一次警告日志） | 回退到上述清空环境变量模式 |
+
+**为什么不能只靠 `-cnf-line=openin_any=p`：** 启动 LaTeX 时仍会带上该参数以兼容较旧的 TeX Live 版本，但 **TeX Live 2026 已将 `openin_any` 改为无效空操作（no-op）**（上游移除了强制检查）。因此在 TeX Live 2026 且没有 `bwrap` 的环境下，LaTeX 仍能读取本地文件。DocsForge 绝不会把沙箱内的 LaTeX *语法/内容错误*放到沙箱外重跑——只有 `bwrap` 自身的命名空间初始化错误才会触发无沙箱回退。
+
+!!! warning "在无沙箱的系统上编译不受信的 `.tex` 文件"
+    由于沙箱不可用时会降级为警告而不是构建失败，**不要在面向不可信贡献者 PR 的 CI 任务中开启 `tikz: true`**，除非运行器/容器内已安装 `bubblewrap`。如果需要构建第三方 `.tex` 内容而没有 Linux `bwrap` 沙箱，请把构建放在一次性的容器里隔离运行。另外 `tikz` 默认为 `null`（关闭）——除非你显式开启，否则绝不会编译任何 `.tex` 文件。
+
+在 Linux 上启用完整隔离：
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install bubblewrap
+# Fedora
+sudo dnf install bubblewrap
+```
+
+在容器内请确保允许非特权用户命名空间（`bwrap` 依赖 `CLONE_NEWUSER`）。
+
 ```yaml
 tikz: true
 ```

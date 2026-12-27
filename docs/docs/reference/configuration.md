@@ -312,6 +312,39 @@ Sources without a `\documentclass` (just the picture body) are automatically wra
 
 The generated SVG embeds fonts, so diagram text stays selectable and searchable; on minimal TeX installs (no `texlive-fonts-recommended`) it falls back to outlined paths.
 
+#### Sandbox and security model
+
+TikZ files are compiled with `-no-shell-escape` (blocks shell commands via `\write18`) and a 120-second timeout per process (`DOCSFORGE_TIKZ_TIMEOUT` overrides the limit). To protect against `.tex` files that read local files (via TeX's `\openin` or `\input` primitives) or environment variables, DocsForge wraps each LaTeX converter in a **bubblewrap (`bwrap`) filesystem namespace** when available:
+
+- Only system/toolchain directories (`/usr`, `/lib*`, `/opt`, `/etc/texmf`, `/etc/fonts`, `/var/lib/texmf`) are mounted read-only.
+- `/home`, `/root`, `/etc` (except `/etc/texmf`) and `/var` are overlaid with empty temporary directories, and `/tmp` is private.
+- Network access is disabled inside the namespace and the environment is scrubbed — only `PATH`, `HOME` (pointing at the temp dir), `TMPDIR` and locale variables are passed, so tokens such as `GITHUB_TOKEN` are never visible to TeX.
+- Only the sandbox's temp directory and output directory are writable.
+
+Bubblewrap runs **best-effort and never blocks your build**. It is not bundled with DocsForge and is not installed on every machine:
+
+| Platform / environment | What happens | Isolation level |
+|------------------------|--------------|-----------------|
+| Linux with `bubblewrap` installed and user namespaces enabled (most desktop Ubuntu/Fedora/Debian) | Runs inside `bwrap` | Full filesystem, network and environment isolation |
+| macOS, Windows, slim Docker images, kernels with unprivileged user namespaces disabled | Runs LaTeX directly with a **scrubbed environment** (no secrets/tokens), `-no-shell-escape` and the 120s timeout | No local file isolation — TeX can read local files |
+| `bwrap` fails to set up its namespace or fails to start | Automatically retries outside `bwrap` (once per build warning logged) | Falls back to scrubbed environment as above |
+
+**Why `-cnf-line=openin_any=p` is not enough:** LaTeX invocations still pass it for older TeX Live versions, but **TeX Live 2026 made `openin_any` a no-op** (upstream removed enforcement), so on TeX Live 2026 without `bwrap` LaTeX can read local files. DocsForge never retries a LaTeX *syntax/content* error outside the sandbox — only `bwrap` namespace-setup errors trigger unsandboxed fallback.
+
+!!! warning "Untrusted `.tex` files on non-sandboxed systems"
+    Because sandboxing degrades to a warning rather than failing the build, do **not** set `tikz: true` in CI jobs that build pull requests from untrusted contributors unless `bubblewrap` is installed in the runner/container. If you want a completely unsandboxed-run refusal, or you are building third-party `.tex` content, run the build inside a disposable container instead. Also note `tikz` itself defaults to `null` (off) — `.tex` files are never compiled unless you explicitly opt in.
+
+To get full isolation on Linux:
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install bubblewrap
+# Fedora
+sudo dnf install bubblewrap
+```
+
+In containers, make sure unprivileged user namespaces are permitted (`bwrap` uses `CLONE_NEWUSER`).
+
 ```yaml
 tikz: true
 ```

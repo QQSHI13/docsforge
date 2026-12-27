@@ -25,6 +25,15 @@
   now run inside a filesystem namespace sandbox (`bwrap`) that mounts only
   system toolchain directories read-only and empty tmpfs mounts over `/home`,
   `/root` and `/etc` (except TeX's own config), with a clean environment.
+- **TikZ sandbox degrades with a warning — never fails the build** — when
+  `bubblewrap` (`bwrap`) is missing (macOS, Windows, slim containers) or cannot
+  set up its namespace, TikZ compilation falls back to running LaTeX directly
+  with a **scrubbed environment** (no `GITHUB_TOKEN`/secrets), `-no-shell-escape`
+  and the 120s timeout, logging one clear warning per build that local TeX
+  file reads are not isolated. LaTeX errors *inside* bubblewrap are never
+  retried unsandboxed (preventing sandbox-oracle escapes). Documented the
+  platform matrix and security trade-offs in `tikz` config docs (en + zh)
+  and `SECURITY.md`.
 
 ## [13.2.0] — 2026-12-27
 
