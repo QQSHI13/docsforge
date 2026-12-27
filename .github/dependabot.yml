@@ -11,12 +11,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    ignore:
-      # Mermaid 13 is a ground-up modular rewrite; upgrading the vendored
-      # browser bundle and themeCSS integration is a manual migration, not
-      # a lockfile-only bump.
-      - dependency-name: "mermaid"
-        update-types: ["version-update:semver-major"]
+
 
   # VS Code extension dependencies.
   - package-ecosystem: "npm"
