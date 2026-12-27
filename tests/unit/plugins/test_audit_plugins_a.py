@@ -12,7 +12,7 @@ from docsforge.core.i18n import I18nPlugin
 from docsforge.core.minify import MinifyPlugin
 from docsforge.core.minify import minify as minify_backend
 from docsforge.core.search import Parser, SearchIndex, SearchPlugin
-from docsforge.core.social import Image, SocialPlugin
+from docsforge.core.social import SocialPlugin
 from docsforge.exceptions import PluginError
 
 ROBOTO_PATH = "/usr/share/fonts/truetype/lato/Lato-Regular.ttf"
@@ -181,6 +181,11 @@ class TestI18nFixes:
 
 
 class TestSocialFixes:
+    @pytest.fixture(autouse=True)
+    def _pillow(self):
+        pytest.importorskip("PIL", reason="social plugin rendering tests need pillow")
+        self.Image = __import__("PIL.Image", fromlist=["Image"])
+
     def _configured_plugin(self, tmp_path, **extra):
         plugin = SocialPlugin()
         cfg = {"cache_dir": str(tmp_path / "cache"), **extra}
@@ -268,11 +273,11 @@ class TestSocialFixes:
 
         icon_layer = SimpleNamespace(icon=SimpleNamespace(value="material/home", color="not-a-color"))
         with pytest.raises(PluginError, match="Invalid color"):
-            plugin._render_icon(icon_layer, Image.new("RGBA", (32, 32)), SimpleNamespace())
+            plugin._render_icon(icon_layer, self.Image.new("RGBA", (32, 32)), SimpleNamespace())
 
         t_layer = SimpleNamespace(typography=SimpleNamespace(content="Hello", color="also-bad"))
         with pytest.raises(PluginError, match="Invalid color"):
-            plugin._render_typography(t_layer, Image.new("RGBA", (320, 120)))
+            plugin._render_typography(t_layer, self.Image.new("RGBA", (320, 120)))
 
         # With log: true, a PluginError from a card future is logged as warning.
         fut = Future()
@@ -306,15 +311,15 @@ class TestSocialFixes:
         layer = _layer(" ".join(["a"] * 2000))
 
         t0 = time.perf_counter()
-        out = plugin._render_typography(layer, Image.new("RGBA", (800, 120)))
+        out = plugin._render_typography(layer, self.Image.new("RGBA", (800, 120)))
         elapsed = time.perf_counter() - t0
-        assert isinstance(out, Image.Image)
+        assert isinstance(out, self.Image.Image)
         # Generous ceiling against CI/load variance; the old linear recursion took ~40s.
         assert elapsed < 8.0, f"shrink overflow took {elapsed:.3f}s"
         # Short titles render quickly at the default (unshrunk) size.
         short = _layer("Short title")
         t0 = time.perf_counter()
-        plugin._render_typography(short, Image.new("RGBA", (800, 120)))
+        plugin._render_typography(short, self.Image.new("RGBA", (800, 120)))
         short_elapsed = time.perf_counter() - t0
         assert short_elapsed < 0.5
         plugin.on_shutdown()

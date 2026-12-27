@@ -140,6 +140,8 @@ class TestRealTeXOpeninAny:
         )
         pdf = raw / "e.pdf"
         assert r.returncode == 0 and pdf.exists()
+        if not shutil.which("pdftotext"):
+            return
         txt = subprocess.run(
             ["pdftotext", str(pdf), "-"], check=False, capture_output=True, text=True
         ).stdout
@@ -242,6 +244,8 @@ class TestPdfHardening:
 
 @pytest.mark.slow
 def test_real_chromium_multi_page_and_popup_blocked(tmp_path: Path, monkeypatch):
+    if not shutil.which("pdftotext"):
+        pytest.skip("pdftotext (poppler-utils) missing")
     browser_exe = pdf_mod._find_browser() or str(
         Path.home() / ".cache/ms-playwright/chromium-1234/chrome-linux64/chrome"
     )
