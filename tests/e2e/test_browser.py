@@ -386,3 +386,67 @@ def test_search_empty_query_yields_no_results(context_page):
     page.wait_for_timeout(1500)
     info = page.inner_text(".md-search-result__item") if page.query_selector(".md-search-result__item") else ""
     assert "No matching documents" not in info, f"empty query returned results: {info[:120]}"
+
+
+def test_mermaid_full_site_mount_and_palette(tmp_path):
+    """Full pipeline build with a mermaid fence renders via mountMermaid and re-themes on palette switch."""
+    import functools
+    import http.server
+    import os
+    import threading
+
+    from playwright.sync_api import sync_playwright
+
+    from docsforge.build import build
+    from docsforge.config_base import load_config
+
+    root = tmp_path / "mmsite"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "index.md").write_text(
+        "# Diagrams\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n"
+    )
+    (root / "docsforge.yml").write_text(
+        "site_name: MM\nprivacy: false\ntheme:\n  name: material\n"
+        "  palette:\n    - {scheme: default, primary: indigo, accent: indigo}\n"
+        "    - {scheme: slate, primary: indigo, accent: teal}\n"
+    )
+    cwd = os.getcwd()
+    os.chdir(root)
+    try:
+        cfg = load_config(config_file=str(root / "docsforge.yml"))
+        cfg.plugins.on_startup(command="build", dirty=True)
+        try:
+            build(cfg, dirty=True)
+        finally:
+            cfg.plugins.on_shutdown()
+    finally:
+        os.chdir(cwd)
+
+    from _browser import launch_opts
+    p = sync_playwright().start()
+    browser = p.chromium.launch(**launch_opts())
+    try:
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root / "site"))
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        page = browser.new_page()
+        page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle")
+        page.wait_for_function(
+            "document.querySelectorAll('div.mermaid[data-processed]').length === 1", timeout=15000
+        )
+        # Switch to slate dark via the palette toggle radio input
+        slate_radio = page.locator("input[data-md-color-scheme='slate']").first
+        assert slate_radio.count() > 0, "slate palette toggle missing"
+        slate_radio.evaluate("el => el.click()")
+        page.wait_for_function(
+            "document.body.getAttribute('data-md-color-scheme') === 'slate'", timeout=5000
+        )
+        accent = page.evaluate(
+            "getComputedStyle(document.body).getPropertyValue('--mermaid-primaryBorderColor').trim()"
+        )
+        assert accent, "--mermaid-primaryBorderColor should be set for live theming"
+        httpd.shutdown()
+    finally:
+        browser.close()
+        p.stop()

@@ -88,7 +88,7 @@ class TestCheckDependencies:
             bf.check_dependencies()
 
     def test_missing_package_fails(self, tmp_path, monkeypatch):
-        nm = self._stage(tmp_path, {"mermaid": "^12.0.0"}, {})
+        nm = self._stage(tmp_path, {"mermaid": "^13.0.0"}, {})
         monkeypatch.setattr(bf, "ROOT", tmp_path)
         monkeypatch.setattr(bf, "NODE_MODULES", nm)
         with pytest.raises(SystemExit, match="not installed"):

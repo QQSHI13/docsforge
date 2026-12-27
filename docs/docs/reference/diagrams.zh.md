@@ -22,8 +22,21 @@ markdown_extensions:
 ```
 
 !!! note "内置"
-    Mermaid 已随 DocsForge 一起打包，因此**浏览器端不会发起任何 CDN 请求** ——
+    Mermaid 13 已随 DocsForge 一起打包，因此**浏览器端不会发起任何 CDN 请求** ——
     图表库由你自己的域名提供。内容中引用的外部资源会在需要时于构建阶段获取。
+
+!!! info "Mermaid 13"
+    DocsForge 搭载 Mermaid 13 的原生外观与更快的布局引擎。图表会自动适配
+    Material 的配色方案与强调色——在浅色和深色配色之间切换时，图表无需重新
+    渲染即可立即更新。
+
+    相比 Mermaid 12，部分标签行为有变化：
+
+    - 标签默认以 SVG 文本渲染，而不是 HTML：`<b>`、`<i>`、`<br>`、`<sub>`、`<sup>`
+      和链接可以直接使用，而任意 HTML（如 `<span>`、`<div>`）会按文本原样显示。
+      Markdown 标签请使用反引号包裹的字符串写法（例如 `` "`**text**`" ``）。
+    - LaTeX 数学公式（`$$…$$`）、`fa:fa-…` Font Awesome 图标以及
+      `click … callback` 回调需要 Mermaid 13 的可选插件，未包含在基础内置包中。
 
 ---
 
