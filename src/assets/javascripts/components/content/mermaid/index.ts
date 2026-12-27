@@ -128,6 +128,19 @@ export function mountMermaid(
       await handle.ready
       if (handle.error) throw handle.error
 
+      /* Mermaid 13's mount() keeps resize/DOM observers alive on its handle;
+         destroy it when the diagram is removed (e.g. page teardown or
+         instant-nav replacement) so no observer keeps the document alive. */
+      if (typeof MutationObserver !== "undefined") {
+        const observer = new MutationObserver(() => {
+          if (!host.isConnected) {
+            handle.destroy?.()
+            observer.disconnect()
+          }
+        })
+        observer.observe(document.documentElement, { childList: true, subtree: true })
+      }
+
       /* mount() clears its target container, so surface rules come after */
       const style = document.createElement("style")
       style.textContent = MERMAID_SHADOW_CSS
