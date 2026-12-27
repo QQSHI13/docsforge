@@ -593,9 +593,13 @@ class BuildPlanner:
             # no docs counterpart — never treat them as orphaned.
             if rel_unix in self.GENERATED_OUTPUTS or rel_unix.startswith("assets/"):
                 continue
-            # When the caller provides the expected output set, only outputs
-            # outside that set can be orphaned.
-            if known_dest_uris is not None and rel_unix in known_dest_uris:
+            # When the caller provides the expected output set, ONLY outputs in
+            # that set are protected (excluded/draft pages and stale HTML files
+            # from a different use_directory_urls layout are orphans even when
+            # their source .md still exists on disk).
+            if known_dest_uris is not None:
+                if rel_unix not in known_dest_uris:
+                    orphaned.append(output_file)
                 continue
             source_file = source_dir / rel_path
 

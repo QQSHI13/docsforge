@@ -134,7 +134,7 @@ def docsforge(ctx):
 
 
 @docsforge.command()
-@click.option("--strict", is_flag=True, help="Fail on warnings")
+@click.option("--strict", is_flag=True, default=None, help="Fail on warnings")
 @click.option("--pdf", is_flag=True, help="Also export to PDF (requires playwright)")
 @click.option("--jobs", type=int, default=None,
               help="Number of parallel tabs for PDF rendering "
@@ -144,13 +144,13 @@ def build(strict, pdf, jobs):
     _ = State()  # Initialize default logging
     _enable_warnings()
 
-    # Auto-check config and dependencies before building
     from docsforge.cli_core import Validator, _check_optional_deps
 
-    result = Validator.check()
-    if result != 0:
-        click.secho("\nConfiguration validation failed. Fix the issues above and try again.", fg="red")
-        sys.exit(result)
+    # Informational preflight summary only: NEVER abort here. Validator.check()
+    # is a raw-YAML lightweight check that rejects valid configs (INHERIT, '/'
+    # nav paths); load_config() below performs the authoritative validation
+    # and prints friendly CONFIGURATION ERROR output on real errors.
+    Validator.check()
 
     _check_optional_deps()
 
@@ -203,18 +203,15 @@ def check(fix):
 @docsforge.command()
 @click.option("--lan", is_flag=True, help="Serve on all interfaces (0.0.0.0) instead of localhost")
 @click.option("--no-open", "-n", is_flag=True, help="Do not open a browser tab automatically")
-@click.option("--strict", is_flag=True, help="Treat warnings as errors during rebuilds")
+@click.option("--strict", is_flag=True, default=None, help="Treat warnings as errors during rebuilds")
 def serve(lan, no_open, strict):
     """Serve the docs locally with live reload."""
     _ = State()  # Initialize default logging
 
-    # Auto-check config and dependencies before serving
     from docsforge.cli_core import Validator, _check_optional_deps
 
-    result = Validator.check()
-    if result != 0:
-        click.secho("\nConfiguration validation failed. Fix the issues above and try again.", fg="red")
-        sys.exit(result)
+    # Non-fatal preflight summary only; load_config validates authoritatively.
+    Validator.check()
 
     _check_optional_deps()
 

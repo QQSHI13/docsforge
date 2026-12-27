@@ -95,7 +95,7 @@ classDiagram
 
 ## TikZ Diagrams
 
-TikZ diagrams are written as `.tex` files, compiled to SVG, and embedded as images.
+TikZ diagrams are written as `.tex` files, compiled to SVG, and embedded as images. TikZ compilation is opt-in (`tikz: true` in `docsforge.yml`, which this demo site enables) and runs LaTeX with restricted file reading.
 
 ### Shannon Communication Model
 

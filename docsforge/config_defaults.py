@@ -286,9 +286,9 @@ class DocsForgeConfig(base.Config):
 
 
     tikz = c.Optional(c.Type(bool))
-    """Enable TikZ diagram compilation. When True, .tex files in docs_dir are
-    compiled to SVG during the build. Requires a LaTeX toolchain (texlive).
-    When False or unset, TikZ compilation is skipped."""
+    """Enable TikZ diagram compilation. Only when explicitly True are .tex files
+    in docs_dir compiled to SVG during the build (opt-in for security). Requires
+    a LaTeX toolchain (texlive). When False or unset, TikZ compilation is skipped."""
 
     tikz_preamble = c.Optional(c.ListOfItems(c.Type(str)))
     """Extra LaTeX preamble lines injected into bare TikZ sources (files

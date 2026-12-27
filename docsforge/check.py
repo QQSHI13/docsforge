@@ -14,7 +14,7 @@ import yaml
 
 from docsforge.config_base import load_config
 from docsforge.exceptions import Abort, ConfigurationError
-from docsforge.yaml_utils import get_yaml_loader
+from docsforge.yaml_utils import get_yaml_loader, yaml_load
 
 log = logging.getLogger(__name__)
 
@@ -125,9 +125,12 @@ def _check_nav(raw_config, docs_path, issues, warnings_list):
     for ref in refs:
         if not isinstance(ref, str) or not ref:
             continue
-        if "://" in ref or ref.startswith("//"):
-            continue  # external Link entry, not a file
-        rel = ref.lstrip("/")
+        if "://" in ref or ref.startswith(("//", "/", "#")):
+            continue  # external URL, protocol-relative, site-root URL or anchor, not a docs file
+        clean_ref = ref.split("#", 1)[0].split("?", 1)[0]
+        if not clean_ref.endswith((".md", ".markdown")):
+            continue  # non-Markdown target (directory URL, HTML file, asset)
+        rel = clean_ref
         referenced.add(rel)
         if not (docs_path / rel).is_file():
             issues.append(f"nav references '{ref}' but '{rel}' was not found in the docs directory.")
@@ -170,7 +173,10 @@ def check(config_file=None, strict=None, theme=None, use_directory_urls=None, *,
     # 2. Parse YAML
     try:
         with open(config_path, encoding="utf-8") as f:
-            raw_config = yaml.load(f, Loader=get_yaml_loader()) or {}
+            raw_config = yaml_load(f) or {}
+        if not isinstance(raw_config, dict):
+            log.error(f"Config file {config_path} must contain a YAML mapping, got {type(raw_config).__name__}")
+            return 1
     except Exception as e:
         log.error(f"Failed to parse {config_path}: {e}")
         return 1

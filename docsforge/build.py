@@ -34,6 +34,7 @@ from docsforge.pages import Page
 from docsforge.slugger import SlugRules, compute_rules, write_rules
 from docsforge.structure import restore_rendering_page, set_rendering_page
 from docsforge.utils import get_markdown_title
+from docsforge.yaml_utils import set_render_current_page
 
 if TYPE_CHECKING:
     import jinja2
@@ -373,15 +374,21 @@ def _populate_page(
         assert page.markdown is not None
 
         with lock:
+            config._current_page = page
             # Run `page_markdown` plugin events.
             page.markdown = config.plugins.on_page_markdown(
                 page.markdown, page=page, config=config, files=files
             )
 
-        page.render(config, files)
+        set_render_current_page(page)
+        try:
+            page.render(config, files)
+        finally:
+            set_render_current_page(None)
         assert page.content is not None
 
         with lock:
+            config._current_page = page
             # Run `page_content` plugin events.
             page.content = config.plugins.on_page_content(
                 page.content, page=page, config=config, files=files
@@ -486,16 +493,10 @@ def _build_page(
         if not isinstance(e, BuildError):
             message += f" {e}"
         log.error(message)
-        # Strict builds abort here; non-strict ones skip this page in place
-        # (nothing is written for it) and carry on with the others. Deliberate
-        # behaviour change gap: an in-place skip returns normally, so the write
-        # phase counts the page as processed and caches it — pre-existing, and
-        # pinned by a test that expects built_any=True for such a page. Render
-        # and dependency failures do not take this path: _populate_page raises,
-        # so those pages are marked failed, never written and never cached.
-        if config.strict:
-            raise
-        return
+        # Re-raise for both strict and non-strict: _write_pages catches it,
+        # routes it through _page_failure (abort on strict, mark failed and
+        # continue on non-strict) and never caches a page that was not written.
+        raise
     finally:
         with lock:
             # Deactivate page (sibling-aware: parent stays active while a
@@ -765,12 +766,18 @@ def _collect_files_and_nav(
     current_sources = {f.src_uri for f in files}
     prev_sources = set(planner.cache.get_sources())
     sources_changed = prev_sources != current_sources
-    if planner.should_scan_orphans(current_sources):
-        known_dest_uris = {f.dest_uri for f in files}
+    # Also rescan orphans when the URL layout switched so stale non-directory
+    # (or directory-style) HTML outputs are cleaned up even with unchanged sources.
+    meta_info = planner.meta.get("use_directory_urls")
+    prev_dir_urls = meta_info.get("value") if isinstance(meta_info, dict) else None
+    dir_urls_changed = prev_dir_urls is not None and prev_dir_urls != config.use_directory_urls
+    if planner.should_scan_orphans(current_sources) or dir_urls_changed:
+        known_dest_uris = {f.dest_uri for f in files if inclusion(f.inclusion)}
         orphaned = planner.find_orphaned_outputs(docs_dir, site_dir, known_dest_uris)
         for f in orphaned:
             log.debug(f"Removing orphaned output: {f}")
             _remove_orphaned_output(f, site_dir)
+        planner.meta["use_directory_urls"] = {"value": config.use_directory_urls}
     planner.update_sources(current_sources)
 
     nav = get_navigation(files, config)
@@ -870,10 +877,20 @@ def _page_deps(page: Page, config: DocsForgeConfig, files: Files) -> list[str]:
     # Snippet includes are file dependencies. `base_paths` must match the set
     # `update_cache` records, otherwise the freshness check and the cache
     # disagree and the page rebuilds forever.
+    snippet_cfg = (config.get("mdx_configs") or {}).get("pymdownx.snippets", {}) or {}
+    raw_bases = snippet_cfg.get("base_path") or ["."]
+    if isinstance(raw_bases, str):
+        raw_bases = [raw_bases]
+    config_dir = Path(config.config_file_path).resolve().parent if config.config_file_path else Path.cwd()
+    base_paths: list[Path] = []
+    for base in raw_bases:
+        b = Path(base)
+        base_paths.append(b if b.is_absolute() else config_dir / b)
+    base_paths.append(Path(config.docs_dir))
     file_deps = DependencyTracker.get_file_deps(
         source_path,
         page.markdown,
-        base_paths=[Path(config.docs_dir)],
+        base_paths=base_paths,
     )
     # Let plugins declare render dependencies (e.g. a blog entrypoint whose
     # listing derives from every post). An added/removed dependency forces a
@@ -1366,12 +1383,17 @@ def _finalize_build(
     # formats. Source-map stripping is incremental (skips unchanged JS files
     # using cached mtime+size). The expensive reference scan for unused assets
     # is skipped when nothing changed.
+    protected_paths = {
+        f.dest_uri for f in files
+        if not f.is_documentation_page() and f.abs_src_path
+    }
     optimize_assets(
         config.site_dir,
         built_any=built_any,
         sources_changed=sources_changed,
         cache_dir=planner.cache.cache_dir,
         site_url=config.site_url or "",
+        protected_paths=protected_paths,
     )
 
     # Safety net after optimization: re-copy expected static outputs that are
@@ -1400,6 +1422,12 @@ def _finalize_build(
     if isinstance(cache_dir, (str, os.PathLike)):
         write_rules(Path(cache_dir) / "slug-rules.json", _slug_rules_from_config(config))
 
+    # Strict abort must happen BEFORE planner.save so an aborted strict build
+    # never persists hashes/config_hash/meta for uncompleted work.
+    if counts := warning_counter.get_counts():
+        msg = ", ".join(f"{v} {k.lower()}s" for k, v in counts)
+        raise Abort(f"Aborted with {msg} in strict mode!")
+
     # Save cache state
     config_hash = FileHasher.hash_file(config_path) if config_path.exists() else ""
     # `nav_sig` was derived from source titles before the render phase and is
@@ -1413,11 +1441,6 @@ def _finalize_build(
         theme_sig=theme_sig,
         nav_sig=planner.nav_sig,
     )
-
-    # Save cache after successful build (only if not in strict mode with errors)
-    if counts := warning_counter.get_counts():
-        msg = ", ".join(f"{v} {k.lower()}s" for k, v in counts)
-        raise Abort(f"Aborted with {msg} in strict mode!")
 
     # Run `build_done` plugin events — after EVERYTHING (validation,
     # post-build plugins, asset optimization, PWA manifest + service worker
@@ -1788,12 +1811,13 @@ def _generate_cache_manifest(
     files: Files | None = None,
     planner: BuildPlanner | None = None,
 ) -> None:
-    """Generate cache-manifest.json listing every build output + source hash.
+    """Generate cache-manifest.json listing every build output + built-file hash.
 
     Every file written to site_dir is included (pages, theme assets, search
     index, sitemap, PWA manifest, fonts, etc.). Hashes are computed from the
-    Markdown SOURCE file when one exists, otherwise from the built file on disk.
-    The SW uses this manifest to cache everything directly, without parsing HTML.
+    BUILT file on disk so template/nav/theme changes also bump hashes and the
+    manifest version. The SW uses this manifest to cache everything directly,
+    without parsing HTML.
 
     The ``sizes`` map records the byte size of every built file on disk (the
     exact number of bytes the SW stores in the browser cache), so quota
@@ -1801,25 +1825,6 @@ def _generate_cache_manifest(
     """
     manifest_files = {}
     manifest_sizes = {}
-
-    # Build a lookup from page URL to source Markdown path. Multiple URL forms
-    # can map to the same source (e.g. 'second/', 'second', 'second/index.html').
-    src_by_url: dict[str, str] = {}
-    if files:
-        for f in files.documentation_pages():
-            if not (f.inclusion.is_included() or f.inclusion.is_not_in_nav()):
-                continue
-            src_path = f.abs_src_path
-            if not src_path or not os.path.isfile(src_path):
-                continue
-
-            url = f.url
-            if url in ("", "./"):
-                forms = ("./", "index.html")
-            else:
-                forms = (url, url.rstrip("/"), url.rstrip("/") + "/index.html")
-            for form in forms:
-                src_by_url[form] = src_path
 
     # Walk the built site and hash every file.
     for root, dirs, filenames in os.walk(site_dir):
@@ -1840,15 +1845,10 @@ def _generate_cache_manifest(
             else:
                 url = rel_unix
 
-            # Source-first hashing for Markdown-backed pages, built-file fallback
-            # for everything else (theme assets, 404.html, sitemap, etc.).
-            src_path = src_by_url.get(url)
-            hash_path = src_path if src_path and os.path.isfile(src_path) else abs_path
-
             if planner is not None:
-                h = planner._current_hash(Path(hash_path))[:16]
+                h = planner._current_hash(Path(abs_path))[:16]
             else:
-                with open(hash_path, "rb") as f:
+                with open(abs_path, "rb") as f:
                     h = hashlib.sha256(f.read()).hexdigest()[:16]
 
             manifest_files[url] = h

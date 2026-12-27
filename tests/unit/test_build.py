@@ -261,6 +261,7 @@ class TestFinalizeBuildOptimizesAssets:
                     "sources_changed": False,
                     "cache_dir": planner.cache.cache_dir,
                     "site_url": cfg.site_url or "",
+                    "protected_paths": set(),
                 },
             )
         ]

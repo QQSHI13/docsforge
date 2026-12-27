@@ -12,6 +12,7 @@ Requires:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -344,7 +345,6 @@ async def _render(site_path: Path, output_path: Path, concurrency: int = 4, cach
         browser_exe = _find_browser()
         launch_opts = {"args": [
             "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
-            "--allow-file-access-from-files",
         ]}
         if browser_exe:
             launch_opts["executable_path"] = browser_exe
@@ -440,17 +440,32 @@ async def _render(site_path: Path, output_path: Path, concurrency: int = 4, cach
                     if await render_one(tab, html_file, pdf_rel, file_idx + 1):
                         rendered_ok.append(pdf_rel)
 
+            context = await browser.new_context()
+
+            async def _close_popup(page):
+                # Only window.open() popups have an opener; render tabs come
+                # from context.new_page() and must never be closed by this.
+                try:
+                    if await page.opener() is not None:
+                        await page.close()
+                except Exception:
+                    pass
+
+            # Route at browser-context level so popups/iframes inherit the
+            # file:// containment checks, and close any unexpected popup page.
+            await context.route("**/*", _route)
+            context.on("page", _close_popup)
+
             try:
-                tabs = await asyncio.gather(*[browser.new_page() for _ in range(concurrency)])
+                tabs = await asyncio.gather(*[context.new_page() for _ in range(concurrency)])
 
                 for tab in tabs:
                     await tab.emulate_media(media="print")
-                    await tab.route("**/*", _route)
 
                 await asyncio.gather(*[worker(tabs[i % concurrency]) for i in range(concurrency)])
             finally:
-                for tab in tabs:
-                    await tab.close()
+                with contextlib.suppress(Exception):
+                    await context.close()
                 await browser.close()
 
         # Persist hashes only for pages that rendered successfully; pages

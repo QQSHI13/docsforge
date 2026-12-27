@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import hashlib
 import importlib.util
@@ -203,9 +204,10 @@ class ListOfItems(Generic[T], BaseConfigOption[list[T]]):
 
     def run_validation(self, value: object) -> list[T]:
         if value is None:
-            if self.required or self.default is None:
+            if self.default is not None:
+                value = copy.deepcopy(self.default)
+            else:
                 raise ValidationError("Required configuration not provided.")
-            value = self.default
         if not isinstance(value, list):
             raise ValidationError(f"Expected a list of items, but a {type(value)} was given.")
         if not value:  # Optimization for empty list
@@ -256,9 +258,10 @@ class DictOfItems(Generic[T], BaseConfigOption[dict[str, T]]):
 
     def run_validation(self, value: object) -> dict[str, T]:
         if value is None:
-            if self.required or self.default is None:
+            if self.default is not None:
+                value = copy.deepcopy(self.default)
+            else:
                 raise ValidationError("Required configuration not provided.")
-            value = self.default
         if not isinstance(value, dict):
             raise ValidationError(f"Expected a dict of items, but a {type(value)} was given.")
         if not value:  # Optimization for empty list
@@ -772,6 +775,9 @@ class Theme(BaseConfigOption["theme.Theme"]):
                 f"Invalid type {type(value)}. Expected a string or key/value pairs."
             )
 
+        if "custom_dir" in theme_config and not isinstance(theme_config["custom_dir"], str):
+            raise ValidationError("'custom_dir' must be a string.")
+
         themes = utils.get_theme_names()
         if theme_config["name"] is not None and theme_config["name"] not in themes:
             message = f"Unrecognised theme name: '{theme_config['name']}'."
@@ -1038,13 +1044,11 @@ class Plugins(OptionallyRequired[PluginCollection]):
     def run_validation(self, value: object) -> PluginCollection:
         if not isinstance(value, (list, tuple, dict)):
             raise ValidationError("Invalid Plugins configuration. Expected a list or dict.")
-        # Re-validating an already-validated config (preview, blog, tags) hands
-        # back the collection we produced last time. Re-instantiating every
-        # plugin then is pure waste, so reuse it.
-        if value is getattr(self, "plugins", None):
-            log.debug("Plugins config unchanged, reusing already instantiated plugins.")
-            return self.plugins
+        # Never reuse plugin instances across validation runs: two loaded
+        # configs must not share mutable plugin state. Also drop plugin_cache
+        # so a fresh plugin object is instantiated per run_validation.
         self.plugins = PluginCollection()
+        self.plugin_cache.clear()
         self._instance_counter: MutableMapping[str, int] = Counter()
 
         # Parse user-specified plugins first
@@ -1108,9 +1112,9 @@ class Plugins(OptionallyRequired[PluginCollection]):
         # Attempt to load with prepended namespace for the current theme.
         elif self.theme_key and self._config:
             current_theme = self._config[self.theme_key]
-            if not isinstance(current_theme, str):
-                current_theme = current_theme["name"]
-            if current_theme:
+            if isinstance(current_theme, Mapping):
+                current_theme = current_theme.get("name")
+            if isinstance(current_theme, str) and current_theme:
                 expanded_name = f"{current_theme}/{name}"
                 if expanded_name in self.installed_plugins:
                     name = expanded_name
@@ -1135,20 +1139,15 @@ class Plugins(OptionallyRequired[PluginCollection]):
         if inst_number > 1:
             inst_name += f" #{inst_number}"
 
-        plugin = self.plugin_cache.get(inst_name)
-        if plugin is None:
-            plugin_cls = self.installed_plugins[name].load()
+        plugin_cls = self.installed_plugins[name].load()
 
-            if not issubclass(plugin_cls, BasePlugin):
-                raise ValidationError(
-                    f"{plugin_cls.__module__}.{plugin_cls.__name__} must be a subclass of"
-                    f" {BasePlugin.__module__}.{BasePlugin.__name__}"
-                )
+        if not issubclass(plugin_cls, BasePlugin):
+            raise ValidationError(
+                f"{plugin_cls.__module__}.{plugin_cls.__name__} must be a subclass of"
+                f" {BasePlugin.__module__}.{BasePlugin.__name__}"
+            )
 
-            plugin = plugin_cls()
-
-            if hasattr(plugin, "on_startup") or hasattr(plugin, "on_shutdown"):
-                self.plugin_cache[inst_name] = plugin
+        plugin = plugin_cls()
 
         if inst_number > 1 and not getattr(plugin, "supports_multiple_instances", False):
             self.warnings.append(
@@ -1194,10 +1193,12 @@ class Hooks(BaseConfigOption[list[types.ModuleType]]):
         self._loaded_hooks: dict[tuple[str, str], types.ModuleType] = {}
 
     def pre_validation(self, config: Config, key_name: str):
-        self._base_option = ListOfItems(File(exists=True))
+        self._base_option = ListOfItems(File(exists=True), default=list(self.default))
         self._base_option.pre_validation(config, key_name)
 
     def run_validation(self, value: object) -> Mapping[str, Any]:
+        if value is None and self.default is not None:
+            value = list(self.default)
         paths = self._base_option.validate(value)
         self.warnings.extend(self._base_option.warnings)
         if not isinstance(value, list):

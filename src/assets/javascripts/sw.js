@@ -11,19 +11,23 @@
  *                cache-manifest.json and sync every changed file.
  *   fetch      : cache-first for everything.
  *                - Hard refresh refreshes the manifest in the background.
- *                - Normal navigation and instant navigation use the cached
- *                  manifest only.
+ *                - Normal navigation refreshes the manifest in the background
+ *                  (throttled to once per 60s per SW instance).
  *                - Missing/uncached resources return 404, never an "Offline" page.
  */
 const BUILD_HASH = "__DOCSFORGE_BUILD_HASH__";
 const CACHE_NAME = `docsforge-${BUILD_HASH}`;
 const META_CACHE = 'docsforge-meta';
-const MANIFEST_URL = 'cache-manifest.json';
+const MANIFEST_NAME = 'cache-manifest.json';
 const FILES_KEY = 'docsforge-manifest-files';
 const ACCESS_KEY = 'docsforge-access-times';
 
 const BASE_URL = "__DOCSFORGE_BASE_URL__".replace(/\/?$/, '/') || self.location.pathname.replace(/sw\.js$/, '');
 const ORIGIN_BASE = self.location.origin + BASE_URL;
+// Absolute manifest URL resolved against the SW scope so subpath deploys
+// (<base>/sw.js -> <base>/cache-manifest.json) never depend on how a given
+// API (fetch vs caches.match/put) resolves relative strings.
+const MANIFEST_URL = new URL(MANIFEST_NAME, self.registration.scope).href;
 
 const I18N_DB_NAME = 'docsforge-i18n';
 const I18N_DB_STORE = 'preferences';
@@ -41,6 +45,8 @@ const QUOTA_MARGIN_RATIO = 0.1;
 // In-memory manifest + dedupe promises.
 let _manifest = null;
 let _manifestRefresh = null;
+let _lastManifestRefresh = 0;
+const MANIFEST_REFRESH_INTERVAL = 60 * 1000;
 let _syncPromise = null;
 let _preferredLocale = null;
 // URLs evicted by makeSpaceIfNeeded() since the last reconciliation. The
@@ -125,8 +131,12 @@ async function loadManifestFromCache() {
 
 async function refreshManifest() {
   if (_manifestRefresh) return _manifestRefresh;
+  _lastManifestRefresh = Date.now();
   _manifestRefresh = (async () => {
     try {
+      // Previous version from memory, falling back to the meta cache when this
+      // SW instance hasn't loaded a manifest yet.
+      const prevManifest = await loadManifestFromCache();
       log('Fetching manifest...');
       const resp = await fetch(MANIFEST_URL, { cache: 'no-cache' });
       if (resp.ok) {
@@ -136,7 +146,11 @@ async function refreshManifest() {
         await cache.put(MANIFEST_URL, clone);
         _manifest = data;
         log('Manifest fetched:', data.version);
-        await syncCacheFromManifest(data);
+        if (!prevManifest || prevManifest.version !== data.version) {
+          // Don't let an in-flight sync for an older manifest swallow this one.
+          if (_syncPromise) await _syncPromise;
+          await syncCacheFromManifest(data);
+        }
       } else {
         log('Manifest fetch returned non-ok status:', resp.status);
       }
@@ -146,6 +160,11 @@ async function refreshManifest() {
     return _manifest;
   })().finally(() => { _manifestRefresh = null; });
   return _manifestRefresh;
+}
+
+function refreshManifestThrottled() {
+  if (Date.now() - _lastManifestRefresh < MANIFEST_REFRESH_INTERVAL) return;
+  refreshManifest().catch(() => {});
 }
 
 async function getManifest() {
@@ -293,7 +312,7 @@ async function makeSpaceIfNeeded(requiredBytes = 0) {
     const key = urlToKey(req.url);
     if (!key) continue;
     // Never evict the manifest itself or sw.js.
-    if (key === MANIFEST_URL || key === 'sw.js') continue;
+    if (key === MANIFEST_NAME || key === 'sw.js') continue;
     entries.push({ url: req.url, time: times[req.url] || 0 });
   }
   entries.sort((a, b) => a.time - b.time);
@@ -338,7 +357,7 @@ async function makeSpaceIfNeeded(requiredBytes = 0) {
 function manifestKeyOf(url) {
   let key = urlToKey(url);
   if (key === null) return null;
-  if (key === MANIFEST_URL || key === 'sw.js') return null;
+  if (key === MANIFEST_NAME || key === 'sw.js') return null;
   if (key.endsWith('/index.html')) key = key.slice(0, -'index.html'.length) || './';
   return key;
 }
@@ -385,7 +404,7 @@ async function deleteOrphans(newFiles, prevFiles) {
   for (const req of keys) {
     const key = urlToKey(req.url);
     if (!key) continue;
-    if (key === MANIFEST_URL || key === 'sw.js') continue;
+    if (key === MANIFEST_NAME || key === 'sw.js') continue;
     // Only evict entries that a previous manifest tracked and that have since
     // disappeared from the build. Ad-hoc entries cached at runtime (a page
     // served for a locale candidate, instant-navigation fetches, etc.) are not
@@ -660,6 +679,9 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return;
 
   if (isPageRequest(request)) {
+    // Serve cache-first immediately, but refresh the manifest in the
+    // background (throttled) so normal navigation picks up new deploys.
+    refreshManifestThrottled();
     e.respondWith((async () => {
       await getManifest();
       return servePage(request);

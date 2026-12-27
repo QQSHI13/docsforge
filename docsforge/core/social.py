@@ -1384,8 +1384,9 @@ class SocialPlugin(BasePlugin[SocialConfig]):
                 os.path.normpath(self.config.cache_dir)
             )
 
-            # Ensure cache directory exists
-            os.makedirs(self.config.cache_dir, exist_ok = True)
+        # Ensure cache directory exists (also for absolute paths)
+        os.makedirs(self.config.cache_dir, exist_ok = True)
+
 
         # Initialize manifest
         self.manifest_file = os.path.join(
@@ -1574,7 +1575,7 @@ class SocialPlugin(BasePlugin[SocialConfig]):
                 src = os.path.join(dirpath, name)
                 rel = os.path.relpath(src, cards_root).replace(os.sep, "/")
                 dest = os.path.join(
-                    config.site_dir, *rel.split("/")
+                    config.site_dir, *posixpath.join(self.config.cards_dir, rel).split("/")
                 )
                 if not os.path.isfile(dest):
                     try:
@@ -1695,9 +1696,12 @@ class SocialPlugin(BasePlugin[SocialConfig]):
         # If the suffix does not match - e.g. for alternate-language pages
         # like 'index.zh.html' created by the i18n plugin - we replace the
         # file extension instead, so alternate pages get their own card.
-        path = page.file.dest_uri.replace(suffix, ".png")
-        if not path.endswith(".png"):
-            path = posixpath.splitext(path)[0] + ".png"
+        dest_uri = page.file.dest_uri
+        path = (
+            dest_uri[:-len(suffix)] + ".png"
+            if dest_uri.endswith(suffix)
+            else posixpath.splitext(dest_uri)[0] + ".png"
+        )
         file = self._path_to_file(path, config)
 
         # Check if file hash changed, so we need to re-generate the card - if
@@ -1835,7 +1839,12 @@ class SocialPlugin(BasePlugin[SocialConfig]):
         # correctly. This way, we don't need to use the fill-opacity property.
         data = self._resolve_icon(icon.value, config)
         if icon.color:
-            (r, g, b, *a) = ImageColor.getrgb(icon.color)
+            try:
+                (r, g, b, *a) = ImageColor.getrgb(icon.color)
+            except ValueError:
+                raise PluginError(
+                    f"Invalid color '{icon.color}' in option 'icon_color'"
+                ) from None
             opacity = a[0] / 255 if a else 1
 
             # Compute and replace fill color
@@ -1857,6 +1866,14 @@ class SocialPlugin(BasePlugin[SocialConfig]):
         typography = layer.typography
         if not typography.content:
             return input
+        if typography.color:
+            try:
+                ImageColor.getrgb(typography.color)
+            except ValueError:
+                raise PluginError(
+                    f"Invalid color '{typography.color}' in option 'typography_color'"
+                ) from None
+
 
         # Retrieve font family and font style
         family = typography.font.family
@@ -1872,57 +1889,56 @@ class SocialPlugin(BasePlugin[SocialConfig]):
         image = Image.new(mode = "RGBA", size = input.size)
         context = ImageDraw.Draw(image)
 
-        # Compute length of whitespace and ellipsis - in the next step, we will
-        # distribute the words across the lines we have available, which means
-        # we need to compute the length of each word and intersperse it with
-        # whitespace. Note that lengths of words are perfectly additive, so we
-        # can compute the length of a line by adding the lengths of all words
-        # and the whitespace between them.
-        space = context.textlength(" ", font = font)
-        ellipsis = context.textlength("...", font = font)
-
-        # Initialize lists to hold the lengths of words and indexes of lines.
-        # Tracking line indexes allows us to improve splitting using heuristics.
-        lengths: list[int] = []
-        indexes, current = [0], 0
-
-        # Split words at whitespace, and successively add words to the current
-        # line. For every other than the first word, account for the whitespace
-        # between words. If the next word would exceed the width of the input
-        # image, and thus overflow the line, start a new one.
+        # Measure word wrapping at a given font size without drawing. Reusing
+        # one drawing context and memoizing word widths per (size, word) keeps
+        # each binary-search step cheap even for very long titles.
         words = re.split(r"\s+", unescape(typography.content))
-        for word in words:
-            length = context.textlength(word, font = font)
-            lengths.append(length)
+        width_cache: dict[tuple[int, str], float] = {}
 
-            # Start new line if current line overflows
-            whitespace = space if current else 0
-            if current + whitespace + length > input.width:
-                indexes.append(len(lengths) - 1)
-                current = length
+        def measure(current_font):
+            size = current_font.size
+            space = context.textlength(" ", font = current_font)
+            ellipsis = context.textlength("...", font = current_font)
+            lengths: list[float] = []
+            indexes, current = [0], 0
+            for word in words:
+                key = (size, word)
+                length = width_cache.get(key)
+                if length is None:
+                    length = width_cache[key] = context.textlength(word, font = current_font)
+                lengths.append(length)
+                whitespace = space if current else 0
+                if current + whitespace + length > input.width:
+                    indexes.append(len(lengths) - 1)
+                    current = length
+                else:
+                    current += whitespace + length
+            if len(lengths) != indexes[-1]:
+                indexes.append(len(lengths))
+            return space, ellipsis, lengths, indexes
 
-            # Add word to current line
-            else:
-                current += whitespace + length
-
-        # Add terminating index, if not already present
-        if len(lengths) != indexes[-1]:
-            indexes.append(len(lengths))
-
-        # If the number of lines exceeds the maximum amount we are able to
-        # render, either shrink or truncate the text and add an ellipsis
+        space, ellipsis, lengths, indexes = measure(font)
         amount = typography.line.amount
+        if amount < len(indexes) - 1 and typography.overflow == "shrink":
+            # Binary-search the largest integer font size that fits into
+            # `amount` lines (at most ~log2(size) measurements) instead of
+            # recursing one line at a time.
+            lo, hi = 1, current
+            best = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                candidate = font.font_variant(size = mid)
+                m_space, m_ellipsis, m_lengths, m_indexes = measure(candidate)
+                if len(m_indexes) - 1 <= amount:
+                    best = (candidate, m_space, m_ellipsis, m_lengths, m_indexes)
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+            if best is not None:
+                font, space, ellipsis, lengths, indexes = best
+
+        # Re-check line count with the chosen (possibly shrunk) font
         if amount < len(indexes) - 1:
-
-            # If overflow mode is set to 'shrink', decrease the font size and
-            # try to render the typography again to see if it fits
-            overflow = typography.overflow
-            if overflow == "shrink":
-                typography.line.amount += 1
-
-                # Render layer with new typography metrics by calling this
-                # function recursively and returning immediately from it
-                return self._render_typography(layer, input)
 
             # Determine last and penultimate line indexes
             indexes = indexes[:amount + 1]
@@ -2393,7 +2409,8 @@ class SocialPlugin(BasePlugin[SocialConfig]):
 
         # Dictionary values: merge site- with page-level configuration
         if isinstance(self.config[name], (dict)):
-            return { **self.config[name], **meta.get(name, {}) }
+            overrides = meta.get(name)
+            return { **self.config[name], **(overrides if isinstance(overrides, dict) else {}) }
         return None
 
     # Create a file for the given path

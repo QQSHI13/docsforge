@@ -300,9 +300,12 @@ def _data_to_navigation(data, files: Files, config: DocsForgeConfig):
                         "A nav section entry cannot have both 'path' and 'children': "
                         f"{data!r}"
                     )
+                child_nav = _data_to_navigation(children, files, config)
+                if not isinstance(child_nav, list):
+                    child_nav = [child_nav]
                 section = Section(
                     title=title or "",
-                    children=_data_to_navigation(children, files, config),
+                    children=child_nav,
                 )
                 section.i18n_titles = i18n_titles
                 return section
@@ -330,7 +333,10 @@ def _data_to_navigation(data, files: Files, config: DocsForgeConfig):
             if isinstance(value, str):
                 result.append(_data_to_navigation((key, value), files, config))
             elif isinstance(value, (list, dict)):
-                result.append(Section(title=key, children=_data_to_navigation(value, files, config)))
+                child_nav = _data_to_navigation(value, files, config)
+                if not isinstance(child_nav, list):
+                    child_nav = [child_nav]
+                result.append(Section(title=key, children=child_nav))
             else:
                 raise BuildError(
                     f"A nav entry value must be a string, list, or dict, "

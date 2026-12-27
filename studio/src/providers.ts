@@ -22,6 +22,9 @@ import {
   filterDocsByPrefix,
   toRelativeDisplay,
   linkAtPosition,
+  linkDestEditRange,
+  relativeLinkTarget,
+  isExternalLinkTarget,
   matchAnchors,
   snippetDocCandidates,
   inFencedCode,
@@ -311,6 +314,10 @@ class DocsForgeHoverProvider implements vscode.HoverProvider {
     if (!srcUri) {
       return null;
     }
+    // External URLs are not local links: no broken-link hover for them.
+    if (target && isExternalLinkTarget(target)) {
+      return null;
+    }
     // Empty target = same-page anchor link.
     const resolved = target
       ? resolveLinkTarget(docsDirAbs, srcUri, target)
@@ -365,7 +372,7 @@ class DocsForgeReferenceProvider implements vscode.ReferenceProvider {
         }
         const resolved = resolveLinkTarget(docsDirAbs, f.srcUri, target);
         if (resolved && resolved.srcUri === targetSrcUri) {
-          const pos = offsetToPosition(src, link.offset + 1);
+          const pos = offsetToPosition(src, link.destStart);
           locations.push(new vscode.Location(vscode.Uri.file(f.absPath), pos));
         }
       }
@@ -742,7 +749,10 @@ class DocsForgeHighlightProvider implements vscode.DocumentHighlightProvider {
       for (const link of extractLinks(text)) {
         if (link.dest === word) {
           highlights.push(new vscode.DocumentHighlight(
-            new vscode.Range(link.line, link.offset, link.line, link.offset + link.dest.length + 2),
+            new vscode.Range(
+              offsetToPosition(text, link.destStart),
+              offsetToPosition(text, link.destEnd),
+            ),
             vscode.DocumentHighlightKind.Text,
           ));
         }
@@ -758,7 +768,6 @@ class DocsForgeDocumentLinkProvider implements vscode.DocumentLinkProvider {
 
   provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
     const text = document.getText();
-    const lines = text.split('\n');
     const docsDirAbs = path.join(this.root, docsDirFromConfig(this.root));
     const srcUri = srcUriOf(this.root, docsDirAbs, document.uri.fsPath);
     if (!srcUri) {
@@ -768,9 +777,10 @@ class DocsForgeDocumentLinkProvider implements vscode.DocumentLinkProvider {
     for (const link of extractLinks(text)) {
       const { target, anchor } = splitAnchor(link.dest);
       const resolved = target ? resolveLinkTarget(docsDirAbs, srcUri, target) : null;
-      const startChar = lines[link.line].indexOf('(', link.offset) + 1;
-      const endChar = startChar + link.dest.length;
-      const range = new vscode.Range(link.line, startChar, link.line, endChar);
+      const range = new vscode.Range(
+        offsetToPosition(text, link.destStart),
+        offsetToPosition(text, link.destEnd),
+      );
       const dl = new vscode.DocumentLink(
         range,
         resolved && fs.existsSync(resolved.absPath)
@@ -779,7 +789,7 @@ class DocsForgeDocumentLinkProvider implements vscode.DocumentLinkProvider {
       );
       dl.tooltip = resolved
         ? `${resolved.srcUri}${anchor ? `#${anchor}` : ''}${fs.existsSync(resolved.absPath) ? '' : ' (broken)'}`
-        : (target ? `target escapes docs dir` : 'anchor link');
+        : (target ? (isExternalLinkTarget(target) ? 'external link' : 'target escapes docs dir') : 'anchor link');
       links.push(dl);
     }
     return links;
@@ -822,9 +832,9 @@ class DocsForgeCodeActionProvider implements vscode.CodeActionProvider {
           continue;
         }
         seen.add(dest);
-        const { target } = splitAnchor(dest);
-        if (!target) {
-          // Anchor-only links (e.g. [#section]) — nothing to open/fix.
+        const { target, anchor } = splitAnchor(dest);
+        if (!target || isExternalLinkTarget(target)) {
+          // Anchor-only or external links — nothing to open/fix locally.
           continue;
         }
         // Suggest a fix that points to an existing file with the same name
@@ -839,12 +849,10 @@ class DocsForgeCodeActionProvider implements vscode.CodeActionProvider {
             `Fix link: use ${candidates[0]}`,
             vscode.CodeActionKind.QuickFix,
           );
-          let newTarget = path.posix.relative(path.posix.dirname(srcUri), candidates[0]);
-          if (!newTarget.startsWith('.')) {
-            newTarget = `./${newTarget}`;
-          }
-          const linkPos = offsetToPosition(text, link.offset + 1);
-          const endPos = offsetToPosition(text, link.offset + 1 + dest.length);
+          const newTarget = relativeLinkTarget(srcUri, candidates[0], anchor);
+          const span = linkDestEditRange(link);
+          const linkPos = offsetToPosition(text, span.start);
+          const endPos = offsetToPosition(text, span.end);
           fix.edit = new vscode.WorkspaceEdit();
           fix.edit.replace(document.uri, new vscode.Range(linkPos, endPos), newTarget);
           actions.push(fix);
@@ -888,8 +896,8 @@ class DocsForgeCodeActionProvider implements vscode.CodeActionProvider {
     const fixes: Array<{ uri: vscode.Uri; range: vscode.Range; newText: string }> = [];
     for (const link of allLinks) {
       const dest = link.dest;
-      const { target } = splitAnchor(dest);
-      if (!target) {
+      const { target, anchor } = splitAnchor(dest);
+      if (!target || isExternalLinkTarget(target)) {
         continue;
       }
       const resolved = resolveLinkTarget(docsDirAbs, srcUri, target);
@@ -901,12 +909,10 @@ class DocsForgeCodeActionProvider implements vscode.CodeActionProvider {
       if (candidates.length !== 1) {
         continue;
       }
-      let newTarget = path.posix.relative(path.posix.dirname(srcUri), candidates[0]);
-      if (!newTarget.startsWith('.')) {
-        newTarget = `./${newTarget}`;
-      }
-      const linkPos = offsetToPosition(text, link.offset + 1);
-      const endPos = offsetToPosition(text, link.offset + 1 + dest.length);
+      const newTarget = relativeLinkTarget(srcUri, candidates[0], anchor);
+      const span = linkDestEditRange(link);
+      const linkPos = offsetToPosition(text, span.start);
+      const endPos = offsetToPosition(text, span.end);
       fixes.push({
         uri: document.uri,
         range: new vscode.Range(linkPos, endPos),

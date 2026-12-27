@@ -553,66 +553,93 @@ def set_exclusions(files: Iterable[File], config: DocsForgeConfig) -> None:
 def get_files(config: DocsForgeConfig) -> Files:
     """Walk the `docs_dir` and return a Files collection."""
     files: list[File] = []
-    conflicting_files: list[tuple[File, File]] = []
-    visited_inodes: set[tuple[int, int]] = set()
-    # Shared across the whole walk, not per directory: two files in *different*
-    # directories can map to the same dest_uri (e.g. `foo.md` and
-    # `foo/index.md` both build to `foo/index.html`). A per-directory dict
-    # never compared those, so both were built and whichever finished last won
-    # - output flipped between builds with no warning.
-    files_by_dest: dict[str, File] = {}
-    for source_dir, dirnames, filenames in os.walk(config["docs_dir"], followlinks=True):
-        relative_dir = os.path.relpath(source_dir, config["docs_dir"])
+    docs_root = config["docs_dir"]
+    real_docs_root = os.path.realpath(docs_root)
 
-        # Detect symlink cycles so a recursive symlink does not send the walker
-        # into an infinite loop. os.walk(followlinks=True) otherwise has no
-        # cycle protection.
+    # Prune symlinked dirs that escape docs_dir, and prune per-branch symlink
+    # cycles (only ANCESTOR inodes of the current branch, never global inodes —
+    # two symlinks to the same shared dir are both valid and must both be walked).
+    branch_ancestors: dict[str, set[tuple[int, int]]] = {}
+
+    def _prune_dirnames(source_dir: str, dirnames: list[str]) -> None:
+        nonlocal branch_ancestors
         try:
             st = os.stat(source_dir)
-            inode_key = (st.st_dev, st.st_ino)
+            cur_inode = (st.st_dev, st.st_ino)
         except OSError:
-            inode_key = None
-        if inode_key is not None:
-            if inode_key in visited_inodes:
-                dirnames[:] = []
-                continue
-            visited_inodes.add(inode_key)
+            dirnames[:] = []
+            return
 
+        parent_anc = branch_ancestors.get(os.path.dirname(source_dir))
+        ancestors = (parent_anc or set()) | {cur_inode}
+        branch_ancestors[source_dir] = ancestors
+
+        kept: list[str] = []
+        for d in dirnames:
+            full = os.path.join(source_dir, d)
+            if os.path.islink(full):
+                real = os.path.realpath(full)
+                if real != real_docs_root and not real.startswith(real_docs_root + os.sep):
+                    log.warning(f"Skipping symlink directory '{full}' outside docs_dir '{docs_root}'.")
+                    continue
+            try:
+                dst = os.stat(full)
+                d_inode = (dst.st_dev, dst.st_ino)
+            except OSError:
+                continue
+            if d_inode in ancestors:
+                log.warning(f"Skipping symlink cycle at '{full}'.")
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+
+    for source_dir, dirnames, filenames in os.walk(docs_root, followlinks=True):
+        _prune_dirnames(source_dir, dirnames)
+        relative_dir = os.path.relpath(source_dir, docs_root)
         dirnames.sort()
         filenames.sort(key=_file_sort_key)
 
         for filename in filenames:
             file = File(
                 os.path.join(relative_dir, filename),
-                config["docs_dir"],
+                docs_root,
                 config["site_dir"],
                 config["use_directory_urls"],
             )
-            # Skip README.md if an index file also exists in dir (part 1)
-            prev_file = files_by_dest.setdefault(file.dest_uri, file)
-            if prev_file is not file:
-                conflicting_files.append((prev_file, file))
-                # Rebind the dict entry to the latest file so a third file
-                # mapping to the same dest_uri conflicts against this one too,
-                # instead of being silently dropped from conflict handling.
-                files_by_dest[file.dest_uri] = file
             files.append(file)
 
     set_exclusions(files, config)
-    # Skip README.md if an index file also exists in dir (part 2)
-    for a, b in conflicting_files:
-        if b.inclusion.is_included():
-            if a.inclusion.is_included():
-                log.warning(
-                    f"Excluding '{a.src_uri}' from the site because it conflicts with '{b.src_uri}'."
-                )
-            # Suppressing this to avoid errors if attempting to remove the same file twice.
-            with contextlib.suppress(ValueError):
-                files.remove(a)
-        else:
-            with contextlib.suppress(ValueError):
-                files.remove(b)
 
+    # Group by dest_uri and pick ONE winner per destination: prefer INCLUDED
+    # over excluded/draft, then index.md over README.md / html (walk order
+    # already sorts index/README first; prefer index.md over README.md
+    # explicitly so README.md never beats index.md).
+    by_dest: dict[str, list[File]] = {}
+    for file in files:
+        by_dest.setdefault(file.dest_uri, []).append(file)
+
+    keep_ids: set[int] = set()
+    for group in by_dest.values():
+        if len(group) == 1:
+            keep_ids.add(id(group[0]))
+            continue
+
+        def _rank(f: File) -> tuple[int, int, int]:
+            base = os.path.basename(f.src_uri)
+            stem = os.path.splitext(base)[0]
+            # index first, then README, then everything else; index.md over index.html
+            name_rank = 0 if stem == "index" and base.endswith(".md") else 1 if stem in ("index", "README") else 2
+            return (0 if f.inclusion.is_included() else 1, name_rank, 0)
+
+        winner = min(group, key=_rank)
+        keep_ids.add(id(winner))
+        for loser in group:
+            if loser is not winner:
+                log.warning(
+                    f"Excluding '{loser.src_uri}' from the site because it conflicts with '{winner.src_uri}'."
+                )
+
+    files[:] = [f for f in files if id(f) in keep_ids]
     return Files(files)
 
 

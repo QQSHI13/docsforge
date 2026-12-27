@@ -16,6 +16,8 @@ import { invalidateHeadings } from './studioCache';
 import {
   docsDirFromConfig, resolveLinkTarget, stripLocaleSuffix,
   splitAnchor, extractLinks, formatMarkdown, invalidateSlugRules, slugRulesFor,
+  linkDestEditRange,
+  relativeLinkTarget,
 } from './links';
 
 let serverManager: ServerManager;
@@ -61,8 +63,6 @@ function ensureProjectFeatures(
   allDiagnostics.push(diag);
   context.subscriptions.push(diag);
   registerProviders(context, root);
-  registerRenameCommands(context, root);
-  registerAutoRename(context, root);
   // Prime the engine slug rules (`.docsforge/cache/slug-rules.json`) so every
   // slug consumer in this root — hover, completion, anchor rename — predicts
   // the anchors the build actually emits. Best-effort: a pre-build workspace
@@ -202,18 +202,13 @@ export function activate(context: vscode.ExtensionContext) {
           vscode.window.showWarningMessage('DocsForge: the link changed since the quick fix was offered.');
           return;
         }
-        let newTarget = path.posix.relative(path.posix.dirname(srcUri), choice);
-        if (!newTarget.startsWith('.')) {
-          newTarget = `./${newTarget}`;
-        }
-        if (anchor) {
-          newTarget += `#${anchor}`;
-        }
+        const newTarget = relativeLinkTarget(srcUri, choice, anchor || undefined);
         const edit = new vscode.WorkspaceEdit();
         for (const link of targets) {
+          const span = linkDestEditRange(link);
           edit.replace(
             doc.uri,
-            new vscode.Range(doc.positionAt(link.offset + 1), doc.positionAt(link.offset + 1 + arg.dest.length)),
+            new vscode.Range(doc.positionAt(span.start), doc.positionAt(span.end)),
             newTarget,
           );
         }
@@ -281,11 +276,11 @@ export function activate(context: vscode.ExtensionContext) {
         return;
       }
       InitWizard.run(serverManager)
-        .then(() => {
+        .then((initializedRoot) => {
           // A fresh init creates the config after activate — lazily wire up
-          // providers/diagnostics without requiring a window reload.
-          for (const root of workspaceRoots()) {
-            ensureProjectFeatures(context, root);
+          // providers/diagnostics for the initialized root only.
+          if (initializedRoot) {
+            ensureProjectFeatures(context, initializedRoot);
           }
         })
         .catch((err) => vscode.window.showErrorMessage(`DocsForge init failed: ${err.message}`));
@@ -335,6 +330,11 @@ export function activate(context: vscode.ExtensionContext) {
   for (const root of workspaceRoots()) {
     ensureProjectFeatures(context, root);
   }
+  // Global rename command IDs and the auto-rename event listener are
+  // registered ONCE and route by file URI to their owning workspace root.
+  const renameDefaultRoot = workspaceRoots().find((r) => ServerManager.hasConfig(r)) ?? workspaceRoots()[0] ?? '';
+  registerRenameCommands(context, renameDefaultRoot);
+  registerAutoRename(context, renameDefaultRoot);
 
   // Lazily activate when a config file is created after startup (init path).
   const configWatcher = vscode.workspace.createFileSystemWatcher(

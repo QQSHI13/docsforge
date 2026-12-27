@@ -1,6 +1,123 @@
 ## [未发布]
 
+### 安全
+
+- **TikZ 编译改为严格显式开启（opt-in），并限制 LaTeX 读取本地文件** —— 此前
+  `tikz` 默认是 `null`，但构建仍会编译任何含 `\begin{tikzpicture}`（或位于
+  `tikz/` 目录）的 `.tex` 文件。TeX 的 `-no-shell-escape` 只禁 shell 命令，
+  不禁 `\openin`/`\input` 读文件，因此外部 PR 里的 `.tex` 可以把本地私钥
+  读进生成的 SVG 并发布到 `site/`。现在只有 `tikz: true` 才会编译，且
+  `latex`/`pdflatex` 带有 `-cnf-line=openin_any=p`，禁止 TeX 读取临时目录
+  之外的文件。
+- **PDF 导出不再能通过弹窗窃取本地文件** —— PDF 渲染此前启动 Chromium 时带有
+  `--allow-file-access-from-files`，且只在单个 tab 上拦截 `file://`，页面
+  脚本用 `window.open('file:///...')` 打开的弹窗不受拦截且可读。现已移除该
+  启动参数，改为在浏览器上下文（context）层统一拦截请求，并关闭渲染页面
+  打开的弹窗。
+- **构建时外链下载固定 DNS 解析结果，并拦截 CGNAT 内网网段** —— SSRF 防护此前
+  先解析一次域名检查 IP，随后 `requests` 连接时又解析一次（存在 DNS
+  rebinding 窗口，可跳到 `127.0.0.1` 或云元数据地址），且 `100.64.0.0/10`
+  （Tailscale/运营商内网）未被判定为内部 IP。现在连接固定到已验证的 IP
+  （保留原始 `Host` 与 TLS SNI/证书域名校验），拒绝所有非全球可路由地址。
+  privacy 插件的下载也统一走固定 IP 的会话；含 `..` 的外链资源路径现在安全
+  归一化而不是让构建崩溃。
+- **`!!python/name:` YAML 标签限制白名单模块** —— 此前任意模块名都会被导入
+  （非 Markdown 模块仅打一条隐藏的 debug 日志），加载陌生仓库的配置时即可
+  触发导入副作用执行任意 Python。现在模块名不在 `markdown`、`pymdownx`、
+  `material`、`materialx`、`docsforge` 白名单内时，在导入之前就抛出配置错误。
+- **开发服务器校验 `Host` 请求头** —— `docsforge serve` 此前在 `127.0.0.1` 下
+  也接受任意 `Host`，允许恶意网页通过 DNS rebinding 读取草稿或未公开页面。
+  现在只放行 localhost/回环地址及配置绑定的具体非通配主机地址。
+- **DocsForge Studio 不再自动运行不受信工作区的 Python** —— Studio 此前未声明
+  受限模式支持，打开项目 45 秒后（自动更新检查）或输入图标补全时会自动运行
+  仓库里的 `.venv/bin/python`（或配置中的 `pythonPath`/`rememberedPython`）。
+  现在 `package.json` 声明了 `untrustedWorkspaces.supported: false`，并在
+  探测、运行工作区解释器和执行 Init 前检查 `vscode.workspace.isTrusted`。
+  VSIX 自动更新也会先通过 HTTPS 下载并核对发行版的 `.sha256` 校验和。
+
+### 变更
+
+- **TikZ 编译现在需要显式设置 `tikz: true`** —— 此前不设置 `tikz` 也会自动编译
+  含 `\begin{tikzpicture}`（或位于 `tikz/` 目录）的 `.tex` 文件。如果项目此前
+  依赖该默认行为，请在 `docsforge.yml` 中加上 `tikz: true`；已提交预生成
+  `.svg` 的站点不受影响。
+
 ### 修复
+
+- **加入 `exclude_docs` / `draft_docs` 的页面残留在 `site/`** —— 增量构建把后来
+  设为排除或草稿的页面和静态文件留在了 `site/`。现在孤儿清理只保护当前包含
+  级别内的输出，并在 `use_directory_urls` 切换时清理旧布局残留。
+- **资源优化器误删用户文件** —— 仅以 `<a href>`（下载）或内联事件引用的资源被
+  当作未引用删除；`remove_source_maps` 删掉所有 `*.map`（含用户数据文件）；
+  字体清理删掉 `fonts` 目录里的 `.svg` 图片。现在引用扫描覆盖所有
+  `href`/`src`，来自 `docs_dir` 的静态文件受保护，`.map` 只删被脚本引用的
+  映射文件，引用查找改为 O(1) 集合查询。
+- **增量缓存把失败、中止或 snippet 变更标记为最新** —— 非严格渲染报错和严格
+  模式中止时哈希已写入缓存（下一次构建跳过未写出的页面）；
+  `pymdownx.snippets.base_path` 未纳入依赖；YAML 的 `strict: true` 被 CLI
+  默认 `strict=False` 覆盖。现在失败/中止的构建不保存哈希，跟踪 snippet
+  `base_path`，`--strict` 默认 `None` 让 YAML 配置生效。
+- **多线程渲染互相覆盖 `config._current_page`** —— 并行渲染在
+  `on_page_markdown`/`on_page_content` 前未重设当前页，锁外的 `!relative`
+  也会解析到其他线程的页面。现在钩子调用和 `!relative` 解析都用当前渲染线程
+  自己的页面。
+- **仅改主题、导航或模板时 service worker 缓存不更新** ——
+  `cache-manifest.json` 对 Markdown 源而非构建出的 HTML 取哈希。现在哈希取
+  自实际构建文件，且 service worker 在普通导航时（每分钟节流）后台刷新清单，
+  不再只有硬刷新才检查更新。
+- **预检误拒合法配置，且插件实例跨 `load_config()` 泄漏** —— `build`/`serve`
+  的原始 YAML 预检此前会因 `INHERIT:` 或 `/` 形式的 nav 路径报错退出；现在
+  预检仅作信息展示，`load_config()` 负责权威校验，`docsforge check` 自身也
+  正确解析 `INHERIT` 并跳过非 Markdown/绝对路径 nav。配置 schema 单例不再跨
+  调用共享插件实例或残留警告，带默认值的列表/字典项允许显式写 `null`
+  （如 `extra_javascript: null`）回退默认值。
+- **合法 YAML 触发原始 `KeyError`/`TypeError`** —— 缺 `name` 的 `theme`
+  `custom_dir`、类型错误的 `theme`/`custom_dir`、值是显式字典的简写导航节、
+  博客 `hide: toc`/`hide:`/`title: 123`/非字典 front matter，以及为 `null`
+  的 `social.cards_layout_options:` 现在都会归一化或给出友好校验错误。
+- **文件输出冲突与符号链接** —— `dest_uri` 冲突按组只保留一个胜者（不再出现
+  两个 `INCLUDED` 文件写同一个 `index.html`）；目录符号链接按祖先链判环，
+  不再因排在前面的符号链接漏掉真实目录；指向 `docs_dir` 外部的符号链接被剪除。
+- **链接与锚点校验** —— 内联 `data:image/...` 不再变成坏链 `data%3A...`；
+  百分号编码锚点先 `urlunquote` 再匹配；4 空格缩进代码块里的 HTML 不再算作
+  页面真实锚点。
+- **搜索插件** —— 正则剥离 `data-search-*` 不再删掉 `<script>` 字符串和
+  `<code>` 示例中的文字（已移除该正则）；删除的页面会从增量 `.marz` 索引
+  移除；省略 `</p>`/`</li>` 的 HTML5 不再触发 O(n²) 栈扫描（4000 个未闭合
+  `<p>` 从约 54 秒降到约 0.2 秒）。
+- **HTML 压缩损坏 SVG 脚本和 `white-space:pre`** —— `<svg>`/`<math>` 内含
+  `<script>` 的页面跳过 HTML 压缩，`white-space: pre`/`pre-wrap`/
+  `break-spaces` 内联样式块的内部文本原样保留。
+- **i18n 在全局锁内做 O(n²) 导航标题重写** —— 每种语言的导航每次构建只重算
+  一次标题，并用预建字典 O(1) 查找当前页。
+- **博客链接、分页、slug 冲突与 front matter** —— 修正摘录锚点链接和分页
+  URL 中传反的 `get_relative_url` 参数，以及分页 HTML 被 Jinja 转义成可见
+  `<a>` 文本的问题。slug 冲突的分类/作者（如 `C++` 与 `C`）以及与视图或入口
+  路径冲突的文章会获得独立路径，不再合并或覆盖。标签链接与去重后的标题 id
+  完全一致（纯标点标签有非空锚点，一页多个标签指令也不产生重复 id）。路径
+  占位与文章归属检查不再是 O(n²)。
+- **社交卡片** —— 卡片 PNG 路径只去末尾后缀（不再互相覆盖）；缺失卡片恢复到
+  `<site_dir>/<cards_dir>/`；绝对 `cache_dir` 必定创建；无效颜色抛出
+  `PluginError`（遵守 `log: true`）；`overflow: shrink` 改为二分查找字号
+  （2000 词标题从约 40 秒降到约 0.8 秒）。
+- **`build_frontend.py --fetch-twemoji`** —— 增加 30 秒下载超时，并先在临时
+  目录验证下载内容再替换 vendored 目录，坏下载不再清空现有 SVG 集合。
+
+- **链接重命名、快速修复与跳转范围** —— 使用精确的原始目标区间
+  （`destStart`/`destEnd`），`<…>`、标题、空格、标签含括号或徽标嵌套链接
+  重命名不再残留尾巴或改坏标签。快速修复保留 `#anchor`；`resolveLinkTarget`
+  正确处理根路径、跳过外部/`//` 链接、剥离 `?query`、解码 `%20` 并拒绝
+  单独的 `..`；`parseDocsDir` 拒绝绝对路径、盘符和 `..`（堵住
+  `docs_dir: /../outside` 逃逸）。
+- **资源管理器文件夹改名** —— 移动完成后按新路径反推旧→新映射，同时改写外部
+  指入链接与内部互链，不再重复移动文件。
+- **多根工作区命令与 Python 设置** —— 重命名命令与自动改名只注册一次并按
+  所属根路由（不再后注册者覆盖前者）；`pythonPath` 和 `rememberedPython`
+  按文件夹资源作用域读写（`rememberedPython` 为 `resource` scope）。
+- **环境探测、安装与 Init** —— `runCapture` 忽略 stderr 避免管道写满死锁，
+  探测带 15 秒超时和输出上限，pip/安装/init 进度可取消并杀掉子进程，带
+  `--break-system-packages` 的全局安装需弹窗确认，venv 判断改用
+  `sys.prefix != sys.base_prefix`，Init 目标改为当前/所选文件夹而非已配置根。
 
 - **版权声明会把 HTML 实体原样显示** —— 自动转义也作用于 `config.copyright`，
   于是 `Copyright &copy; 2025` 输出成 `&amp;copy; 2025`，浏览器画出来的是实体源码

@@ -9,6 +9,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Iterator
 from functools import total_ordering
+from hashlib import sha256
 from re import Match
 from urllib.parse import urlparse
 
@@ -293,6 +294,11 @@ class ListingManager:
         self.config = config
         self.data = set()
         self.depth = depth
+        # Cache tag -> anchor id mappings per listing page URL so links
+        # generated in `__and__` always match the heading ids from `populate`
+        self._anchor_ids: dict[str, dict[Tag, str]] = {}
+        self._used_slugs: dict[str, dict[str, int]] = {}
+        self._claimed_slugs: dict[str, set[str]] = {}
 
     def __repr__(self) -> str:
         """
@@ -342,7 +348,7 @@ class ListingManager:
                     # Additionally, we need to fallback to `.` if the URL is
                     # empty (= homepage) or the links will be incorrect.
                     url = urlparse(value)
-                    url = url._replace(fragment = self._slugify(tag))
+                    url = url._replace(fragment = self._tag_anchor_id(listing, tag))
 
                     # Add listing link to tag reference
                     ref.links.append(
@@ -493,7 +499,7 @@ class ListingManager:
             hx = match.group()
 
             # Populate listing with anchor links to tags
-            anchors = populate(listing, self._slugify)
+            anchors = populate(listing, self._slugify, anchor_for = self._tag_anchor_id_for(listing))
             if not anchors:
                 return ""
 
@@ -618,6 +624,30 @@ class ListingManager:
 
     # -------------------------------------------------------------------------
 
+    def _tag_anchor_id_for(self, listing: Listing):
+        """Return a cached tag -> anchor id callable for *listing*."""
+        def anchor_for(tag: Tag) -> str:
+            return self._tag_anchor_id(listing, tag)
+        return anchor_for
+
+    def _tag_anchor_id(self, listing: Listing, tag: Tag) -> str:
+        """Return the anchor id for *tag* in *listing*, computing it once.
+
+        Page chrome (tag links) renders before `on_env` populates listings, so
+        this cache is populated lazily on whichever side runs first.
+        `used_slugs` and `claimed` are shared per page URL so multiple
+        listings on one page never emit duplicate HTML ids.
+        """
+        ids = self._anchor_ids.setdefault(listing.id, {})
+        if tag in ids:
+            return ids[tag]
+        page_key = listing.page.url or getattr(listing.page.file, "src_uri", "")
+        used_slugs = self._used_slugs.setdefault(page_key, {})
+        claimed = self._claimed_slugs.setdefault(page_key, set())
+        slug = _assign_slugs([tag], self._slugify, used_slugs, claimed)[tag]
+        ids[tag] = slug
+        return slug
+
     def _slugify(self, tag: Tag) -> str:
         """
         Slugify tag.
@@ -643,9 +673,13 @@ class ListingManager:
 
         # Slugify tag hierarchy and join with separator
         separator = self.config.tags_slugify_separator
-        return self.config.tags_slugify_format.format(
+        slug = self.config.tags_slugify_format.format(
             slug = hierarchy.join(slugify(name, separator) for name in tags)
         )
+        if not slug:
+            digest = sha256(tag.name.encode("utf-8")).hexdigest()[:8]
+            slug = f"tag-{digest}"
+        return slug
 
     # -------------------------------------------------------------------------
 
@@ -770,13 +804,41 @@ Returns:
 # Functions
 # -----------------------------------------------------------------------------
 
-def populate(listing: Listing, slugify: Slugify) -> dict[Tag, AnchorLink]:
+def _assign_slugs(
+    tags: Iterable[Tag],
+    slugify: Slugify,
+    used_slugs: dict[str, int],
+    claimed: set[str] | None = None,
+) -> dict[Tag, str]:
+    """Assign unique, non-empty anchor slugs to tags."""
+    if claimed is None:
+        claimed = set()
+    slugs: dict[Tag, str] = {}
+    for tag in tags:
+        base_slug = slugify(tag)
+        slug = base_slug
+        index = used_slugs.get(base_slug, 1)
+        while slug in claimed:
+            index += 1
+            slug = f"{base_slug}-{index}"
+        used_slugs[base_slug] = index
+        claimed.add(slug)
+        slugs[tag] = slug
+    return slugs
+
+
+def populate(
+    listing: Listing,
+    slugify: Slugify,
+    anchor_for: Callable[[Tag], str] | None = None,
+) -> dict[Tag, AnchorLink]:
     """
     Populate the table of contents of the page the listing is embedded.
 
     Arguments:
         listing: The listing.
         slugify: Slugify function.
+        anchor_for: Shared tag -> anchor id resolver (optional).
 
     Returns:
         The mapping of tags to anchor links.
@@ -790,6 +852,7 @@ def populate(listing: Listing, slugify: Slugify) -> dict[Tag, AnchorLink]:
 
     # Create anchor links
     used_slugs: dict[str, int] = {}
+    claimed: set[str] = set()
     for tree in listing:
 
         # Iterate over expanded tags
@@ -799,13 +862,10 @@ def populate(listing: Listing, slugify: Slugify) -> dict[Tag, AnchorLink]:
 
                 # Create anchor link, disambiguating duplicate slugs so that
                 # distinct tags (e.g. "C++", "C#") never share an HTML id
-                base_slug = slugify(tag)
-                slug = base_slug
-                if slug in used_slugs:
-                    used_slugs[base_slug] += 1
-                    slug = f"{base_slug}-{used_slugs[base_slug]}"
+                if anchor_for is not None:
+                    slug = anchor_for(tag)
                 else:
-                    used_slugs[base_slug] = 1
+                    slug = _assign_slugs([tag], slugify, used_slugs, claimed)[tag]
 
                 anchors[tag] = AnchorLink(tag.name, slug, level)
                 if not tag.parent:

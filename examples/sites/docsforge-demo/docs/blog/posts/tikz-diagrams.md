@@ -15,7 +15,7 @@ JavaScript, no browser plugin, just crisp vector graphics in your docs.
 
 ## The workflow
 
-TikZ diagrams live as `.tex` files. Drop them anywhere under your docs
+Enable compilation with `tikz: true` in `docsforge.yml` (off by default so untrusted checkouts never invoke LaTeX automatically). TikZ diagrams live as `.tex` files. Drop them anywhere under your docs
 directory and reference them like any image:
 
 ```markdown

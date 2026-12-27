@@ -27,9 +27,25 @@ import {
 export const isFolderRenameEvent = isFolderRenameEventPure;
 export const findRenameCollision = findRenameCollisionPure;
 
-/** Register the rename commands. */
+/** Workspace root owning `uri` (workspace folder containing it, else fallback root). */
+function rootForUri(uri: vscode.Uri | undefined, fallbackRoot: string): string {
+  if (!uri) {
+    return fallbackRoot;
+  }
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (folder) {
+    return folder.uri.fsPath;
+  }
+  const folders = (vscode.workspace.workspaceFolders ?? [])
+    .map((f) => f.uri.fsPath)
+    .filter((p) => uri.fsPath === p || uri.fsPath.startsWith(p + path.sep))
+    .sort((a, b) => b.length - a.length);
+  return folders[0] ?? fallbackRoot;
+}
+
+/** Register the rename commands ONCE (never per root: duplicate command IDs overwrite each other). */
 export function registerRenameCommands(
-  context: vscode.ExtensionContext, workspaceRoot: string,
+  context: vscode.ExtensionContext, defaultRoot: string,
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('docsforge.renameDocument', async (uri?: vscode.Uri) => {
@@ -38,6 +54,7 @@ export function registerRenameCommands(
         vscode.window.showWarningMessage('DocsForge: open a document to rename.');
         return;
       }
+      const workspaceRoot = rootForUri(target, defaultRoot);
       const docsDirAbs = path.join(workspaceRoot, docsDirFromConfig(workspaceRoot));
       const rel = path.relative(docsDirAbs, target.fsPath);
       if (rel.startsWith('..') || path.isAbsolute(rel) || !rel.endsWith('.md')) {
@@ -115,12 +132,13 @@ export function registerRenameCommands(
       );
     }),
 
-    vscode.commands.registerCommand('docsforge.renameAnchor', async () => {
+    vscode.commands.registerCommand('docsforge.renameAnchor', async (uri?: vscode.Uri) => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) {
         vscode.window.showWarningMessage('DocsForge: open a document to rename an anchor.');
         return;
       }
+      const workspaceRoot = rootForUri(uri ?? editor.document.uri, defaultRoot);
       const docsDirAbs = path.join(workspaceRoot, docsDirFromConfig(workspaceRoot));
       const rel = path.relative(docsDirAbs, editor.document.uri.fsPath);
       if (rel.startsWith('..') || path.isAbsolute(rel) || !rel.endsWith('.md')) {
@@ -206,17 +224,18 @@ export function registerRenameCommands(
   );
 }
 
-/** Register automatic link/translation updates when the user renames a doc
- *  or folder in the Explorer (Zensical-style: no separate command). */
+/** Register automatic link/translation updates ONCE for all roots. */
 export function registerAutoRename(
-  context: vscode.ExtensionContext, workspaceRoot: string,
+  context: vscode.ExtensionContext, defaultRoot: string,
 ): void {
   context.subscriptions.push(
     vscode.workspace.onDidRenameFiles(async (event) => {
-      const docsDirAbs = path.join(workspaceRoot, docsDirFromConfig(workspaceRoot));
       const edit = new vscode.WorkspaceEdit();
       const messages: string[] = [];
       for (const f of event.files) {
+        // Route each rename event to its owning workspace folder.
+        const workspaceRoot = rootForUri(f.newUri, rootForUri(f.oldUri, defaultRoot));
+        const docsDirAbs = path.join(workspaceRoot, docsDirFromConfig(workspaceRoot));
         const oldRel = path.relative(docsDirAbs, f.oldUri.fsPath);
         const newRel = path.relative(docsDirAbs, f.newUri.fsPath);
         const oldIsDoc = !oldRel.startsWith('..') && !path.isAbsolute(oldRel);

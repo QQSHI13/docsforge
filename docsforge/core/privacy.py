@@ -19,7 +19,6 @@ from urllib.parse import ParseResult as URL
 from urllib.parse import unquote, urlparse
 from xml.etree.ElementTree import Element, tostring
 
-import requests
 from colorama import Fore, Style
 
 from docsforge import is_error_template
@@ -801,16 +800,15 @@ class PrivacyPlugin(BasePlugin[PrivacyConfig]):
             try:
                 # The guarded fetch validates this URL and every redirect hop
                 # (plain http(s), no private/loopback/metadata address, no
-                # https -> http downgrade) and bounds the transfer in size and
-                # time. `requests` has the same surface as a Session here, so
-                # the module-level `get` stays mockable.
+                # https -> http downgrade), pins the connection to the
+                # validated IP against DNS rebinding, and bounds the transfer
+                # in size and time.
                 content = fetch_bytes(
                     file.url,
                     timeout=DEFAULT_TIMEOUT_IN_SECS,
                     deadline=MAX_DOWNLOAD_TIME,
                     max_bytes=MAX_DOWNLOAD_SIZE,
                     max_redirects=MAX_REDIRECTS,
-                    session=requests,
                     response_headers=headers,
                 )
             except FetchError as error:
@@ -923,14 +921,10 @@ class PrivacyPlugin(BasePlugin[PrivacyConfig]):
     # -----------------------------------------------------------------------
 
     def _path_from_url(self, url: URL):
-        path = url.path or "/"
-        # Reject traversal attempts before normalization
-        if any(part == ".." for part in path.split("/")):
-            raise PluginError(
-                f"External asset URL contains traversal: {url.geturl()}"
-            )
-
-        path = posixpath.normpath(path)
+        # Decode %2e%2e before collapsing ".." so neither literal nor encoded
+        # traversal can abort a build or escape the cache directory. Rooting
+        # the normpath at "/" clamps leading ".." above the path root.
+        path = posixpath.normpath("/" + unquote(url.path or "/"))
         # Strip leading slashes so the local path is always relative and cannot
         # be interpreted as an absolute filesystem path.
         path = path.lstrip("/")

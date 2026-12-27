@@ -79,6 +79,10 @@ class _AssetReferenceParser:
             self._style_buffer = []
             return
 
+        # href/src on any tag (e.g. <a href="assets/images/photo.png" download>).
+        self._collect(attrib.get("href"))
+        self._collect(attrib.get("src"))
+
         if tag == "link":
             self._collect(attrib.get("href"))
         elif tag in ("script", "img", "video", "audio", "source"):
@@ -406,6 +410,7 @@ def cleanup_unused_assets(
     extra_whitelist: set[str] | None = None,
     referenced: set[str] | None = None,
     site_url: str = "",
+    protected_paths: set[str] | None = None,
 ) -> None:
     """Remove unused static assets from the built site.
 
@@ -437,6 +442,8 @@ def cleanup_unused_assets(
         "assets/javascripts/workers/search.js",  # Search worker loaded dynamically
     }
     referenced.update(always_keep)
+    if protected_paths:
+        referenced.update(protected_paths)
 
     # Find all files that might be candidates for removal
     # Focus on heavy directories: icons, fonts, images
@@ -456,28 +463,17 @@ def cleanup_unused_assets(
 
             rel_path = file_path.relative_to(site_path).as_posix()
 
-            # Check if this file is referenced
+            # References are normalized to site-relative paths when collected,
+            # so an exact O(1) lookup suffices.
             if rel_path not in referenced:
-                # Double-check: is this file referenced by a relative path from another directory?
-                # e.g., "../.icons/material/home.svg" from "assets/stylesheets/"
-                is_referenced = False
-                for ref in referenced:
-                    # Match only full trailing path segments, never bare
-                    # substrings or basenames (which false-positive on
-                    # "not-home.svg" vs "home.svg").
-                    if ref == rel_path or ref.endswith((f"/{rel_path}", f"{os.sep}{rel_path}")):
-                        is_referenced = True
-                        break
-
-                if not is_referenced:
-                    file_size = file_path.stat().st_size
-                    try:
-                        file_path.unlink()
-                        removed_count += 1
-                        removed_size += file_size
-                        log.debug(f"Removed unused asset: {rel_path}")
-                    except Exception as e:
-                        log.warning(f"Could not remove {rel_path}: {e}")
+                file_size = file_path.stat().st_size
+                try:
+                    file_path.unlink()
+                    removed_count += 1
+                    removed_size += file_size
+                    log.debug(f"Removed unused asset: {rel_path}")
+                except Exception as e:
+                    log.warning(f"Could not remove {rel_path}: {e}")
 
     # Clean up empty directories
     for candidate_dir in candidate_dirs:
@@ -561,6 +557,24 @@ def remove_source_maps(site_dir: str, cache_dir: Path | None = None) -> None:
         if not map_file.is_file():
             continue
 
+        # Only delete real source maps (sibling JS/CSS exists, or a sibling
+        # JS/CSS file points at this .map via sourceMappingURL=). Arbitrary
+        # user data files like user-data.map must survive.
+        base = map_file.with_suffix("")
+        is_map = base.suffix.lower() in (".js", ".css") and base.is_file()
+        if not is_map:
+            needle = f"sourceMappingURL={map_file.name}".encode()
+            for sibling in map_file.parent.iterdir():
+                if sibling.suffix.lower() in (".js", ".css") and sibling.is_file():
+                    try:
+                        if needle in sibling.read_bytes():
+                            is_map = True
+                            break
+                    except OSError:
+                        pass
+        if not is_map:
+            continue
+
         file_size = map_file.stat().st_size
         try:
             map_file.unlink()
@@ -630,8 +644,8 @@ def remove_unused_font_formats(
     removed_count = 0
     removed_size = 0
 
-    # Remove old font formats
-    old_extensions = {".ttf", ".eot", ".svg"}
+    # Remove old font formats (never .svg: SVG files in fonts/ are icons/images)
+    old_extensions = {".ttf", ".otf", ".eot"}
 
     # Collect referenced assets first so fonts still in use are not deleted.
     if referenced is None:
@@ -682,6 +696,7 @@ def optimize_assets(
     sources_changed: bool = True,
     cache_dir: Path | None = None,
     site_url: str = "",
+    protected_paths: set[str] | None = None,
 ) -> None:
     """Run all asset optimization passes on the built site.
 
@@ -713,6 +728,6 @@ def optimize_assets(
     remove_unused_font_formats(site_dir, referenced=referenced)
 
     # Remove unused assets (icons, images, etc.)
-    cleanup_unused_assets(site_dir, referenced=referenced)
+    cleanup_unused_assets(site_dir, referenced=referenced, protected_paths=protected_paths)
 
     log.info("Asset optimization complete")

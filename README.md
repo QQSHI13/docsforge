@@ -122,7 +122,7 @@ You get:
 - **Markdown** — 39 extensions pre-configured (36 default + 3 built-in, pymdownx + python-markdown)
 - **Math** — KaTeX vendored (`$$...$$` works out of the box, offline)
 - **Highlighting** — Pygments at build time
-- **Diagrams** — TikZ auto-compiled to SVG (requires a LaTeX toolchain), Mermaid built-in
+- **Diagrams** — TikZ compiled to SVG with `tikz: true` (requires a LaTeX toolchain), Mermaid built-in
 - **Search** — Marz engine (Rust core, CJK-aware) with offline WASM retrieval
 - **Dark mode** — Light/dark toggle with auto system detection
 - **Offline** — Service worker caches all assets for PWA support

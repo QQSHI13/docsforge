@@ -208,7 +208,10 @@ def _compile_tex_to_svg_locked(
         if has_latex and has_dvisvgm:
             # Path: latex -> dvi -> dvisvgm -> svg
             result = _run_tool(
-                ["latex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", temp_tex.name],
+                [
+                    "latex", "-no-shell-escape", "-cnf-line=openin_any=p",
+                    "-interaction=nonstopmode", "-halt-on-error", temp_tex.name,
+                ],
                 cwd=tmpdir,
                 name=tex_path.name,
             )
@@ -230,7 +233,10 @@ def _compile_tex_to_svg_locked(
         elif has_pdflatex and has_pdf2svg:
             # Path: pdflatex -> pdf -> pdf2svg -> svg
             result = _run_tool(
-                ["pdflatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", temp_tex.name],
+                [
+                    "pdflatex", "-no-shell-escape", "-cnf-line=openin_any=p",
+                    "-interaction=nonstopmode", "-halt-on-error", temp_tex.name,
+                ],
                 cwd=tmpdir,
                 name=tex_path.name,
             )
@@ -258,7 +264,10 @@ def _compile_tex_to_svg_locked(
         elif has_pdflatex and has_dvisvgm:
             # Path: pdflatex -> pdf -> dvisvgm -> svg (dvisvgm 2.0+ supports PDF)
             result = _run_tool(
-                ["pdflatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", temp_tex.name],
+                [
+                    "pdflatex", "-no-shell-escape", "-cnf-line=openin_any=p",
+                    "-interaction=nonstopmode", "-halt-on-error", temp_tex.name,
+                ],
                 cwd=tmpdir,
                 name=tex_path.name,
             )
@@ -307,10 +316,10 @@ def compile_tikz_files(config, *, output_to_docs: bool = False) -> list[Path]:
     # Without the docs-tree write, links stay raw and 404 on the deployed site.
     output_dir = docs_dir / "assets" / "tikz" if output_to_docs else site_dir / "assets" / "tikz"
 
-    # Check if tikz config is enabled
+    # TikZ is opt-in: compiling untrusted .tex files only happens when enabled.
     tikz_config = getattr(config, "tikz", None)
-    if tikz_config is False:
-        log.debug("TikZ compilation disabled in config")
+    if tikz_config is not True:
+        log.debug("TikZ compilation is not enabled (set tikz: true to opt in)")
         return []
 
     # Extra preamble lines injected into bare diagram sources (no \documentclass).
@@ -344,28 +353,17 @@ def compile_tikz_files(config, *, output_to_docs: bool = False) -> list[Path]:
     has_pdf2svg = _has_tool("pdf2svg")
 
     if not has_any_latex:
-        if tikz_config is True:
-            log.error(
-                "TikZ is enabled but no LaTeX toolchain found. "
-                "Install texlive (e.g., 'apt install texlive texlive-pictures dvisvgm')."
-            )
-        else:
-            log.info(
-                "TikZ .tex files found but no LaTeX toolchain. Skipping. "
-                "Install texlive to enable TikZ compilation."
-            )
+        log.error(
+            "TikZ is enabled but no LaTeX toolchain found. "
+            "Install texlive (e.g., 'apt install texlive texlive-pictures dvisvgm')."
+        )
         return []
 
     if not (has_dvisvgm or has_pdf2svg):
-        if tikz_config is True:
-            log.error(
-                "TikZ is enabled but no SVG converter found. "
-                "Install dvisvgm or pdf2svg."
-            )
-        else:
-            log.info(
-                "TikZ .tex files found but no SVG converter (dvisvgm/pdf2svg). Skipping."
-            )
+        log.error(
+            "TikZ is enabled but no SVG converter found. "
+            "Install dvisvgm or pdf2svg."
+        )
         return []
 
     generated: list[Path] = []

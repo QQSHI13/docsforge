@@ -24,6 +24,7 @@ import time
 from urllib.parse import urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from docsforge.exceptions import PluginError
 
@@ -44,6 +45,10 @@ DEFAULT_DEADLINE = 60
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_REDIRECTS = 5
 CHUNK_SIZE = 8192
+# Internal header carrying the validated IP for one hop; popped by the adapter
+# before the request hits the wire so each thread's hop keeps its own pin.
+_PIN_HEADER = "X-DocsForge-Pin-IP"
+
 
 # Which guard refused or ended the fetch. Callers phrase the same refusal
 # differently (an asset vendor vs. a font download), so the reason travels with
@@ -69,6 +74,39 @@ class FetchError(PluginError):
         self.kind = kind
 
 
+def _is_internal_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        # Also covers CGNAT (100.64.0.0/10) and other non-global ranges.
+        or not ip.is_global
+    )
+
+
+def _resolved_ips(hostname: str | None) -> list[str] | None:
+    """Resolve *hostname* to deduplicated IPs, or None if unresolvable."""
+    if not hostname:
+        return []
+    try:
+        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return None
+    ips = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        ips.append(str(ip))
+    return list(dict.fromkeys(ips))
+
+
 def is_internal_host(hostname: str | None) -> bool:
     """True when *hostname* resolves to a non-public address.
 
@@ -80,28 +118,62 @@ def is_internal_host(hostname: str | None) -> bool:
     """
     if not hostname:
         return True
-    try:
-        infos = socket.getaddrinfo(hostname, None)
-    except (socket.gaierror, UnicodeError):
+    ips = _resolved_ips(hostname)
+    if ips is None:
         return False
-    for info in infos:
-        address = info[4][0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            continue
-        if ip.version == 6 and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            return True
-    return False
+    return any(_is_internal_ip(ipaddress.ip_address(a)) for a in ips)
+
+
+class _PinnedHTTPAdapter(HTTPAdapter):
+    """Connect to the validated IP for each hop, never re-resolving DNS.
+
+    `requests` would otherwise run its own `getaddrinfo` when opening the
+    socket, leaving a TOCTOU window where a DNS answer could change between
+    the check and the connection. Host header, TLS SNI and certificate
+    hostname verification all stay tied to the original URL's hostname.
+    """
+
+    def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+        pin = request.headers.pop(_PIN_HEADER, None)
+        parsed = urlparse(request.url or "")
+        host = parsed.hostname or ""
+        if not pin:
+            return super().get_connection_with_tls_context(
+                request, verify, proxies=proxies, cert=cert
+            )
+        host_params, pool_kwargs = self.build_connection_pool_key_attributes(
+            request, verify, cert
+        )
+        host_params["host"] = pin
+        if host_params["scheme"] == "https":
+            pool_kwargs = {
+                **pool_kwargs,
+                "server_hostname": host,
+                "assert_hostname": host,
+            }
+        conn = self.poolmanager.connection_from_host(
+            **host_params, pool_kwargs=pool_kwargs
+        )
+        default_port = 443 if parsed.scheme == "https" else 80
+        display_host = f"[{host}]" if ":" in host else host
+        request.headers["Host"] = (
+            display_host
+            if parsed.port in (None, default_port)
+            else f"{display_host}:{parsed.port}"
+        )
+        return conn
+
+
+def _make_session() -> requests.Session:
+    session = requests.Session()
+    adapter = _PinnedHTTPAdapter()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+_SESSION = _make_session()
+
 
 
 def fetch_bytes(
@@ -127,24 +199,29 @@ def fetch_bytes(
     single socket operation underneath.
 
     Pass *session* to fetch through an existing `requests` session (connection
-    reuse); without one, the module-level `requests.get` is used. If
-    *response_headers* is given, the final response's headers are copied into
-    it with lowercased names - `requests` hands back a `CaseInsensitiveDict`,
-    but the copy is a plain `dict`, so callers must not depend on the wire
-    casing. Look up `content-type`, not `Content-Type`.
+    reuse); without one, a shared session pinned to the validated IPs (mounted
+    with `_PinnedHTTPAdapter`) is used. If *response_headers* is given, the
+    final response's headers are copied into it with lowercased names -
+    `requests` hands back a `CaseInsensitiveDict`, but the copy is a plain
+    `dict`, so callers must not depend on the wire casing. Look up
+    `content-type`, not `Content-Type`.
     """
-    get = requests.get if session is None else session.get
+    client = _SESSION if session is None else session
+    pinned = session is None and isinstance(client, requests.Session)
 
     end = time.monotonic() + deadline
     current = url
     for _hop in range(max_redirects + 1):
-        _validate(current)
+        ips = _validate(current)
         if time.monotonic() > end:
             raise FetchError(f"Fetching {current} exceeded {deadline}s", kind=DEADLINE)
+        headers = {"User-Agent": USER_AGENT}
+        if pinned and ips:
+            headers[_PIN_HEADER] = ips[0]
         try:
-            res = get(
+            res = client.get(
                 current,
-                headers={"User-Agent": USER_AGENT},
+                headers=headers,
                 timeout=(timeout, timeout),
                 stream=True,
                 allow_redirects=False,
@@ -177,15 +254,19 @@ def fetch_bytes(
     raise FetchError(f"Too many redirects retrieving {url}", kind=REDIRECTS)
 
 
-def _validate(url: str) -> None:
-    """Refuse a URL that must not be requested at all, before any I/O."""
+def _validate(url: str) -> list[str]:
+    """Validate a hop URL before I/O and return its validated IPs."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise FetchError(f"Unsupported URL scheme: {url}", kind=SCHEME)
-    if is_internal_host(parsed.hostname):
-        raise FetchError(
-            f"Refusing to fetch internal address: {url}", kind=INTERNAL
-        )
+    ips = _resolved_ips(parsed.hostname)
+    if ips is None:
+        # Unresolvable: let the connection fail on its own terms.
+        return []
+    if ips and all(not _is_internal_ip(ipaddress.ip_address(a)) for a in ips):
+        return ips
+    raise FetchError(f"Refusing to fetch internal address: {url}", kind=INTERNAL)
+
 
 
 def _redirect_target(res, current: str, max_redirects: int) -> str | None:

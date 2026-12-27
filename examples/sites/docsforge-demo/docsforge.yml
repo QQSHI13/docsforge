@@ -1,4 +1,5 @@
 site_name: DocsForge Demo
+tikz: true  # opt-in TikZ compilation of docs/assets/tikz/*.tex (requires LaTeX)
 site_url: https://docsforge-demo.pages.dev/
 site_description: Documentation for DocsForge Demo
 site_author: QQ

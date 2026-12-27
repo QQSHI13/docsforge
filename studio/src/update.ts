@@ -10,7 +10,9 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { hasConfig, compareVersions, isPrereleaseVersion, pickLatestVersion } from './pure';
+import {
+  hasConfig, compareVersions, isPrereleaseVersion, pickLatestVersion, sha256HexMatches,
+} from './pure';
 import { detectEnvironment, upgradeDocsforge, pickInstall, EnvironmentState } from './environment';
 import { buildDismissedKey } from './pure';
 import { openInBrowser } from './browser';
@@ -48,6 +50,7 @@ export interface ExtensionUpdate {
   latest: string;
   tag: string;
   vsixUrl: string;
+  sha256Url?: string;
 }
 
 /** GET JSON with a user agent and a hard timeout. Throws on failure. */
@@ -82,6 +85,7 @@ export interface GithubLatest {
   version: string;
   tag: string;
   vsixUrl: string;
+  sha256Url?: string;
 }
 
 /** Latest extension release on GitHub with an attached VSIX. */
@@ -96,11 +100,17 @@ export async function getExtensionLatest(includePre: boolean): Promise<GithubLat
     }
     const tag = rel.tag_name ?? '';
     const version = tag.replace(/^v/i, '');
-    const vsixUrl = rel.assets?.find(
+    const vsixAsset = rel.assets?.find(
       (a) => a.name?.endsWith('.vsix') && a.browser_download_url,
-    )?.browser_download_url;
+    );
+    const vsixUrl = vsixAsset?.browser_download_url;
+    const sha256Url = vsixAsset
+      ? rel.assets?.find(
+        (a) => a.name === `${vsixAsset.name}.sha256` && a.browser_download_url,
+      )?.browser_download_url
+      : undefined;
     if (version && vsixUrl) {
-      return { version, tag, vsixUrl };
+      return { version, tag, vsixUrl, sha256Url };
     }
   }
   return null;
@@ -303,6 +313,22 @@ async function executeExtensionUpdate(update: ExtensionUpdate): Promise<void> {
         cancellable: false,
       },
       async () => {
+        if (!update.sha256Url) {
+          throw new Error('Release has no SHA-256 checksum asset; refusing to install an unverified VSIX.');
+        }
+        for (const url of [update.vsixUrl, update.sha256Url]) {
+          if (new URL(url).protocol !== 'https:') {
+            throw new Error(`Refusing to download update over non-HTTPS URL: ${url}`);
+          }
+        }
+        const checksumRes = await fetch(update.sha256Url, {
+          headers: { 'User-Agent': 'docsforge-studio' },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+        if (!checksumRes.ok) {
+          throw new Error(`HTTP ${checksumRes.status} downloading the SHA-256 checksum`);
+        }
+        const checksumText = await checksumRes.text();
         const res = await fetch(update.vsixUrl, {
           headers: { 'User-Agent': 'docsforge-studio' },
           signal: AbortSignal.timeout(VSIX_TIMEOUT_MS),
@@ -310,7 +336,12 @@ async function executeExtensionUpdate(update: ExtensionUpdate): Promise<void> {
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} downloading the VSIX`);
         }
-        fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+        const bytes = Buffer.from(await res.arrayBuffer());
+        const vsixFilename = path.basename(new URL(update.vsixUrl).pathname);
+        if (!sha256HexMatches(bytes, checksumText, vsixFilename)) {
+          throw new Error(`SHA-256 checksum mismatch for ${vsixFilename}; aborting extension update.`);
+        }
+        fs.writeFileSync(dest, bytes);
       },
     );
     downloaded = true;
@@ -428,7 +459,7 @@ async function collectUpdates(
   if (own && effectiveExt && compareVersions(own, effectiveExt.version) < 0) {
     extension = {
       kind: 'extension', current: own, latest: effectiveExt.version,
-      tag: effectiveExt.tag, vsixUrl: effectiveExt.vsixUrl,
+      tag: effectiveExt.tag, vsixUrl: effectiveExt.vsixUrl, sha256Url: effectiveExt.sha256Url,
     };
   }
   return {
@@ -621,6 +652,10 @@ async function reportUpToDate(
 export async function autoCheckUpdates(
   context: vscode.ExtensionContext, hooks?: UpdateHooks,
 ): Promise<void> {
+  // Skip untrusted workspaces: collecting updates probes workspace interpreters.
+  if (!vscode.workspace.isTrusted) {
+    return;
+  }
   const cfg = vscode.workspace.getConfiguration('docsforge');
   if (!cfg.get<boolean>('autoCheckUpdates', true)) {
     return;

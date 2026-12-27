@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import { spawn } from 'child_process';
 import { findConfig } from './pure';
-import { currentProjectRoot } from './roots';
 import { DocsForgeLogPanel } from './logPanel';
 import { detectEnvironment, ensureDocsforge } from './environment';
 
@@ -45,12 +44,34 @@ export class InitWizard {
   /** Run the interactive project initialization wizard, matching the CLI
    *  `docsforge init` flow. Accepts a ServerManager so the user can
    *  immediately start the server after creation. */
-  static async run(_serverManager?: unknown) {
-    const workspaceRoot = currentProjectRoot();
-    if (!workspaceRoot) {
-      vscode.window.showErrorMessage('DocsForge: open a workspace folder first.');
-      return;
+  static async run(_serverManager?: unknown): Promise<string | undefined> {
+    if (!vscode.workspace.isTrusted) {
+      vscode.window.showErrorMessage(
+        'DocsForge: initializing a project requires a trusted workspace. Trust this workspace and try again.',
+      );
+      return undefined;
     }
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    if (!folders.length) {
+      vscode.window.showErrorMessage('DocsForge: open a workspace folder first.');
+      return undefined;
+    }
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+    let targetFolder: vscode.WorkspaceFolder | undefined = activeFolder;
+    if (!targetFolder) {
+      if (folders.length > 1) {
+        const pick = await vscode.window.showQuickPick(
+          folders.map((f) => ({ label: f.name, description: f.uri.fsPath, folder: f })),
+          { placeHolder: 'Choose the workspace folder to initialize' },
+        );
+        if (!pick) { return undefined; }
+        targetFolder = pick.folder;
+      } else {
+        targetFolder = folders[0];
+      }
+    }
+    const workspaceRoot = targetFolder.uri.fsPath;
 
     const existingConfig = findConfig(workspaceRoot);
     if (existingConfig) {
@@ -174,41 +195,58 @@ export class InitWizard {
       {
         location: vscode.ProgressLocation.Notification,
         title: 'Creating DocsForge project...',
-          cancellable: false,
-        },
-        () => new Promise<void>((resolve, reject) => {
-          const proc = spawn(pythonPath, ['-c', pythonScript, initArgs], {
-            cwd: workspaceRoot,
-          });
+        cancellable: true,
+      },
+      (_progress, token) => new Promise<void>((resolve, reject) => {
+        const proc = spawn(pythonPath, ['-c', pythonScript, initArgs], {
+          cwd: workspaceRoot,
+        });
+        let settled = false;
+        const kill = () => {
+          try { proc.kill('SIGKILL'); } catch { /* already exited */ }
+        };
+        const sub = token.onCancellationRequested(() => {
+          kill();
+          if (!settled) { settled = true; sub.dispose(); reject(new Error('DocsForge init cancelled.')); }
+        });
 
-          proc.stdout?.on('data', (data: Buffer) => {
-            logPanel.append(data.toString());
-          });
+        proc.stdout?.on('data', (data: Buffer) => {
+          logPanel.append(data.toString());
+        });
 
-          let stderr = '';
-          proc.stderr?.on('data', (data: Buffer) => {
+        let stderr = '';
+        proc.stderr?.on('data', (data: Buffer) => {
+          if (stderr.length < 65536) {
             stderr += data.toString();
-            logPanel.append(data.toString());
-          });
+          }
+          logPanel.append(data.toString());
+        });
 
-          proc.on('error', (err: Error) => {
-            const msg = `Failed to run python: ${err.message}. Check "docsforge.pythonPath" in settings.`;
-            logPanel.appendLine(msg);
+        proc.on('error', (err: Error) => {
+          kill();
+          if (settled) return;
+          settled = true;
+          sub.dispose();
+          const msg = `Failed to run python: ${err.message}. Check "docsforge.pythonPath" in settings.`;
+          logPanel.appendLine(msg);
+          reject(new Error(msg));
+        });
+
+        proc.on('close', (code: number | null) => {
+          if (settled) return;
+          settled = true;
+          sub.dispose();
+          if (code === 0) {
+            logPanel.appendLine('Project created successfully.');
+            resolve();
+          } else {
+            const msg = stderr.trim() || `docsforge init exited with code ${code}`;
+            logPanel.appendLine(`Init failed: ${msg}`);
             reject(new Error(msg));
-          });
-
-          proc.on('close', (code: number | null) => {
-            if (code === 0) {
-              logPanel.appendLine('Project created successfully.');
-              resolve();
-            } else {
-              const msg = stderr.trim() || `docsforge init exited with code ${code}`;
-              logPanel.appendLine(`Init failed: ${msg}`);
-              reject(new Error(msg));
-            }
-          });
-        })
-      );
+          }
+        });
+      })
+    );
 
     const choice = await vscode.window.showInformationMessage(
       'DocsForge project created!',
@@ -217,5 +255,6 @@ export class InitWizard {
     if (choice === 'Start Server') {
       vscode.commands.executeCommand('docsforge.serve');
     }
+    return workspaceRoot;
   }
 }

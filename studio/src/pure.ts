@@ -4,6 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'crypto';
 
 export const CONFIG_FILES = ['docsforge.yml', 'docsforge.yaml'];
 
@@ -190,4 +191,58 @@ export function pipFlagPrefix(
     return externallyManaged ? ['--user', '--break-system-packages'] : ['--user'];
   }
   return externallyManaged ? ['--break-system-packages'] : [];
+}
+
+/** Parse a SHA-256 checksum file (`sha256sum` `<hex>  <name>`, `*<name>`, or bare hex).
+ *  Returns lowercase hex, or null on malformed content / filename mismatch. */
+export function parseSha256Digest(text: string, expectedFilename?: string): string | null {
+  const trimmed = text.trim();
+  const m = /^([0-9a-fA-F]{64})(?:\s+\*?(.+))?\s*$/.exec(trimmed);
+  if (!m) {
+    return null;
+  }
+  if (expectedFilename && m[2] && m[2].trim() !== expectedFilename && path.basename(m[2].trim()) !== expectedFilename) {
+    return null;
+  }
+  return m[1].toLowerCase();
+}
+
+/** Compute the lowercase SHA-256 hex digest of bytes. */
+export function sha256Hex(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+/** Compare bytes' SHA-256 hex against a checksum file's contents (and optional filename). */
+export function sha256HexMatches(data: Uint8Array, checksumText: string, expectedFilename?: string): boolean {
+  const expected = parseSha256Digest(checksumText, expectedFilename);
+  return expected !== null && sha256Hex(data).toLowerCase() === expected;
+}
+
+/** Strip surrounding single/double quotes and trim a configured pythonPath. */
+export function cleanConfiguredPython(raw: string): string {
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
+
+/** Resolve a configured pythonPath (relative paths against workspaceRoot). */
+export function resolveConfiguredPythonPath(raw: string, workspaceRoot: string): string {
+  const cleaned = cleanConfiguredPython(raw);
+  if (!cleaned || cleaned === 'python') {
+    return cleaned;
+  }
+  if (!path.isAbsolute(cleaned) && /[/\\]/.test(cleaned)) {
+    const candidate = path.resolve(workspaceRoot, cleaned);
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return cleaned;
+}
+
+/** True when `location` is inside `userSite` (not a sibling sharing the prefix). */
+export function isPathInsideDir(child: string, parent: string, platform = process.platform): boolean {
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+  const a = platform === 'win32' ? child.toLowerCase() : child;
+  const b = platform === 'win32' ? parent.toLowerCase() : parent;
+  const rel = pathImpl.relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !pathImpl.isAbsolute(rel));
 }

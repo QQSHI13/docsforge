@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { CONFIG_FILES, findConfig, hasConfig, extractServerUrl, stripAnsi, venvPythonPath, parseDocsforgeVersion, isEditableDirectUrl } from '../src/pure';
+import { CONFIG_FILES, findConfig, hasConfig, extractServerUrl, stripAnsi, venvPythonPath, parseDocsforgeVersion, isEditableDirectUrl, parseSha256Digest, sha256Hex, sha256HexMatches, cleanConfiguredPython, resolveConfiguredPythonPath, isPathInsideDir } from '../src/pure';
 
 describe('pure helpers', () => {
   describe('findConfig / hasConfig', () => {
@@ -141,5 +141,57 @@ describe('pure helpers', () => {
         false,
       );
     });
+  });
+});
+
+describe('sha256 digest helpers (VSIX self-update)', () => {
+  const hex = 'a'.repeat(64);
+  it('parses plain hex and sha256sum two-space / binary format, lowercase-normalized', () => {
+    assert.strictEqual(parseSha256Digest(`${hex}\n`), hex);
+    assert.strictEqual(parseSha256Digest(`${hex.toUpperCase()}  docsforge-vscode-13.2.0.vsix\n`), hex);
+    assert.strictEqual(parseSha256Digest(`${hex} *docsforge-vscode-13.2.0.vsix\n`), hex);
+  });
+
+  it('rejects wrong hashes and malformed content', () => {
+    assert.strictEqual(parseSha256Digest('deadbeef'), null);
+    assert.strictEqual(parseSha256Digest('not a checksum at all'), null);
+    assert.strictEqual(parseSha256Digest(''), null);
+    assert.strictEqual(parseSha256Digest('g'.repeat(64)), null);
+  });
+
+  it('checks expected filename and matches actual bytes', () => {
+    const data = Buffer.from('fake vsix bytes');
+    const digest = sha256Hex(data);
+    assert.strictEqual(sha256HexMatches(data, `${digest}  extension.vsix\n`, 'extension.vsix'), true);
+    assert.strictEqual(sha256HexMatches(data, `${digest}  other.vsix\n`, 'extension.vsix'), false);
+    assert.strictEqual(sha256HexMatches(Buffer.from('tampered'), `${digest}  extension.vsix`, 'extension.vsix'), false);
+    assert.strictEqual(parseSha256Digest(digest, 'other.vsix'), digest); // bare hex has no filename to mismatch
+  });
+});
+
+describe('python path helpers (environment.ts)', () => {
+  it('strips surrounding quotes from configured pythonPath', () => {
+    assert.strictEqual(cleanConfiguredPython('  "/opt/my python/bin/python" '), '/opt/my python/bin/python');
+    assert.strictEqual(cleanConfiguredPython("'./.venv/bin/python'"), './.venv/bin/python');
+  });
+
+  it('resolves relative pythonPath against workspaceRoot, not process cwd', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'docsforge-py-'));
+    try {
+      const py = path.join(tmp, '.venv', 'bin', 'python');
+      fs.mkdirSync(path.dirname(py), { recursive: true });
+      fs.writeFileSync(py, '');
+      assert.strictEqual(resolveConfiguredPythonPath('"./.venv/bin/python"', tmp), py);
+      assert.strictEqual(resolveConfiguredPythonPath('python', tmp), 'python');
+      assert.strictEqual(resolveConfiguredPythonPath('python3', tmp), 'python3');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('isPathInsideDir checks path boundaries, not string prefixes', () => {
+    assert.strictEqual(isPathInsideDir('/home/u/.local/lib/python/site-packages/docsforge/__init__.py', '/home/u/.local/lib/python/site-packages'), true);
+    assert.strictEqual(isPathInsideDir('/home/u/.local/lib/python/site-packages-evil/x.py', '/home/u/.local/lib/python/site-packages'), false);
+    assert.strictEqual(isPathInsideDir('C:\\Users\\U\\Lib\\X.py', 'c:\\users\\u\\lib', 'win32'), true);
   });
 });

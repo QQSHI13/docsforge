@@ -514,7 +514,7 @@ class _RelativePathTreeprocessor(markdown.treeprocessors.Treeprocessor):
 
         # Ignore URLs unless they are a relative link to a source file.
         if scheme or netloc:  # External link.
-            if scheme and scheme.lower() not in ("http", "https", "mailto", "tel"):
+            if scheme and scheme.lower() not in ("http", "https", "mailto", "tel", "data"):
                 log.log(
                     self.config.validation.links.unrecognized_links,
                     f"Doc file '{self.file.src_uri}' contains a link with unsupported scheme "
@@ -533,7 +533,7 @@ class _RelativePathTreeprocessor(markdown.treeprocessors.Treeprocessor):
         elif not path:  # Self-link containing only query or anchor.
             if anchor:
                 # Register that the page links to itself with an anchor.
-                self.links_to_anchors.setdefault(self.file, {}).setdefault(anchor, url)
+                self.links_to_anchors.setdefault(self.file, {}).setdefault(urlunquote(anchor), url)
             return url
 
         path = urlunquote(path)
@@ -606,7 +606,7 @@ class _RelativePathTreeprocessor(markdown.treeprocessors.Treeprocessor):
         assert target_file is not None
         if anchor:
             # Register that this page links to the target file with an anchor.
-            self.links_to_anchors.setdefault(target_file, {}).setdefault(anchor, url)
+            self.links_to_anchors.setdefault(target_file, {}).setdefault(urlunquote(anchor), url)
 
         if target_file.inclusion.is_excluded():
             if self.file.inclusion.is_excluded():
@@ -635,8 +635,14 @@ _CODE_SPAN_RE = re.compile(r"(?<!\\)(`+)(.*?)(?<!`)\1(?!`)", re.DOTALL)
 
 
 def _mask_code_spans(text: str) -> str:
-    """Replace Markdown code spans with spaces so HTML inside them is ignored."""
-    return _CODE_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
+    """Replace Markdown code spans and 4-space/tab indented code lines with spaces.
+
+    Fenced code blocks have already been extracted by Markdown's fenced-code
+    preprocessor before this priority-21 preprocessor runs, so masking indented
+    lines here only hides indented code blocks, never real HTML anchors.
+    """
+    text = _CODE_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
+    return re.sub(r"(?m)^(?: {4}|\t).*", lambda m: " " * len(m.group(0)), text)
 
 
 class _RawHTMLPreprocessor(markdown.preprocessors.Preprocessor):

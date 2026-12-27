@@ -1,6 +1,167 @@
 ## [Unreleased]
 
+### Security
+
+- **TikZ compilation is strictly opt-in and LaTeX file reads are sandboxed** —
+  previously `tikz` was unset (`null`) by default, yet the build compiled any
+  `.tex` file containing `\begin{tikzpicture}` (or in a `tikz/` directory). TeX's
+  `-no-shell-escape` blocks shell commands but not `\openin`/`\input`, so a pull
+  request adding a `.tex` file could read local files (such as SSH keys) and
+  embed them into the generated SVGs under `site/`. Only `tikz: true` compiles
+  now, and `latex`/`pdflatex` run with `-cnf-line=openin_any=p` so TeX cannot
+  read files outside its temporary directory.
+- **PDF export can no longer exfiltrate local files via popup windows** — PDF
+  rendering launched Chromium with `--allow-file-access-from-files` and blocked
+  `file://` URLs per tab, leaving `window.open('file:///...')` popups unfiltered
+  and readable. The flag is removed, routing is enforced on the browser context,
+  and popup pages opened by rendered pages are closed.
+- **Build-time URL fetching pins DNS results and blocks CGNAT addresses** — the
+  SSRF guard resolved a hostname once to check its IP, then `requests` resolved
+  it again for the connection (allowing DNS rebinding to `127.0.0.1` or cloud
+  metadata), and `100.64.0.0/10` (Tailscale/carrier-grade NAT) passed the
+  internal-IP check. Connections now go to the validated IP while keeping the
+  original `Host` header and TLS SNI/certificate verification, and non-global IP
+  ranges are refused. The privacy plugin also routes its downloads through the
+  pinned fetch session, and external asset URLs containing `..` are normalized
+  safely instead of crashing the build.
+- **`!!python/name:` YAML tags are restricted to Markdown/DocsForge helpers** —
+  previously any module name was imported (with only a hidden debug log for
+  non-Markdown modules), so loading a config from an untrusted repo could execute
+  Python on import. Tags naming modules outside `markdown`, `pymdownx`,
+  `material`, `materialx` and `docsforge` now raise a configuration error before
+  importing.
+- **The dev server rejects foreign `Host` headers** — `docsforge serve` answered
+  requests with arbitrary `Host` values even on `127.0.0.1`, enabling
+  DNS-rebinding reads of draft or unlisted pages from a malicious webpage. Only
+  localhost/loopback and a specific configured bind host are accepted.
+- **DocsForge Studio no longer runs untrusted workspace Python** — Studio
+  declared no untrusted-workspace restriction and executed
+  `<repo>/.venv/bin/python` (or a workspace `pythonPath` / `rememberedPython`)
+  automatically 45s after opening a project (update check) and on icon
+  completion. Studio now declares Restricted Mode support
+  (`untrustedWorkspaces.supported: false`) and additionally checks
+  `vscode.workspace.isTrusted` before probing or running workspace interpreters
+  and before running Init. VSIX self-updates now verify the release's published
+  `.sha256` checksum over HTTPS before installing.
+
+### Changed
+
+- **TikZ compilation now requires `tikz: true`** — previously an unset `tikz`
+  compiled `.tex` files containing `\begin{tikzpicture}` (or in `tikz/`)
+  automatically. To keep compiling TikZ diagrams in a project that relied on
+  that default, add `tikz: true` to `docsforge.yml`. Sites that committed
+  pre-generated `.svg` files are unaffected.
+
 ### Fixed
+
+- **Excluded or draft pages stayed published in `site/`** — adding a page or
+  static file to `exclude_docs` or `draft_docs` and rebuilding incrementally
+  left its previously built HTML/asset in `site/`. Orphan cleanup now protects
+  only files in the active inclusion set and removes stale outputs when
+  `use_directory_urls` changes.
+- **Asset optimizer deleted user assets** — files under `assets/images`,
+  `assets/fonts` or `.icons` linked only via `<a href>` (downloads) or inline
+  handlers were deleted as "unreferenced", `remove_source_maps` deleted every
+  `*.map` file (including user data maps), and font-format pruning deleted
+  `.svg` files under `fonts` directories. Reference collection now covers all
+  `href`/`src` attributes, docs-copied static files are protected, source-map
+  removal only touches maps referenced by sibling scripts, and reference
+  lookup is no longer quadratic.
+- **Incremental cache marked failed, aborted or snippet-included work as up to
+  date** — non-strict page render/template errors and strict-mode aborts saved
+  new source hashes to cache (so the next build skipped pages whose new HTML
+  was never written); snippet includes resolved via
+  `pymdownx.snippets.base_path` were not tracked as dependencies; and
+  `strict: true` in `docsforge.yml` was overridden by the CLI's default
+  `strict=False`. Failed/aborted builds no longer save hashes, snippet
+  `base_path` is tracked, and `--strict` defaults to `None` so YAML `strict: true`
+  takes effect.
+- **Threaded rendering overwrote `config._current_page`** — parallel render
+  workers did not re-set the current page before `on_page_markdown` /
+  `on_page_content`, and `!relative` YAML tags evaluated during `page.render()`
+  outside the lock resolved against another thread's page. Hook calls and
+  `!relative` resolution now use the rendering thread's own page.
+- **Service worker cache never refreshed on theme/nav/template-only changes** —
+  `cache-manifest.json` hashed the Markdown source instead of the built HTML,
+  so template, theme or navigation changes produced identical hashes. Manifest
+  hashes now hash built files, and the service worker refreshes the manifest in
+  the background on normal page navigations (throttled to once per minute)
+  rather than only on hard reloads.
+- **Preflight check rejected valid configs and plugin instances leaked across
+  loads** — `docsforge build`/`serve` ran a separate raw-YAML preflight check
+  that failed on `INHERIT:` inheritance and root-absolute `nav` paths; it is now
+  informational only, while `load_config()` validates authoritatively, and
+  `docsforge check` itself resolves `INHERIT` and skips non-Markdown/absolute
+  nav targets. Schema singletons no longer share cached plugin instances or
+  leftover warnings across `load_config()` calls, and `null` list/dict options
+  with defaults (`extra_javascript: null`, `watch: null`, `hooks: null`) fall
+  back to their defaults.
+- **Valid YAML crashed with raw `KeyError`/`TypeError`** — `theme` values missing
+  `name` (when `custom_dir` is set) or of the wrong type, shorthand nav sections
+  with an explicit dict value, blog front matter `hide: toc` / `hide:` /
+  `title: 123` / non-dict front matter, and null `social.cards_layout_options:`
+  now normalize or raise friendly validation errors instead of tracebacks.
+- **File output conflicts and symlink traversal** — `dest_uri` collisions are
+  grouped so exactly one included winner survives (no two `INCLUDED` files
+  writing the same `index.html`); directory symlinks are deduplicated per
+  ancestor chain rather than globally, and symlinks escaping `docs_dir` are
+  pruned.
+- **URL and anchor validation** — inline `data:image/...` URLs are no longer
+  escaped into broken `data%3A...` paths, percent-encoded anchors match DOM ids
+  after `urlunquote`, and HTML inside 4-space indented code blocks no longer
+  counts as a real page anchor.
+- **Search plugin** — regex stripping of `data-search-*` no longer deletes
+  matching text inside `<script>` strings and `<code>` samples (removed; the
+  parser skips excluded content itself); deleted pages are now removed from
+  the incremental `.marz` index; and omitted HTML5 `</p>`/`</li>` tags no longer
+  trigger O(n²) stack scans (4,000 unclosed `<p>` tags dropped from ~54s to
+  ~0.2s).
+- **HTML minifier corrupted inline SVG scripts and `white-space:pre` blocks** —
+  pages with `<script>` inside `<svg>`/`<math>` are left unminified, and inner
+  text of elements with `white-space: pre`/`pre-wrap`/`break-spaces` inline
+  styles is preserved verbatim.
+- **i18n nav retitling was quadratic under the global lock** — each locale nav is
+  now retitled once per nav build with a prebuilt lookup map instead of per page.
+- **Blog links, pagination, slug collisions and front matter** — excerpt anchor
+  links and pagination URLs had `get_relative_url` arguments swapped and the
+  pager's HTML was autoescaped into visible `<a>` text; both are fixed. Distinct
+  categories/authors with colliding slugs (`C++` vs `C`) and posts colliding with
+  view or entrypoint paths get distinct paths instead of merging or overwriting
+  pages. Tag links now match the disambiguated heading ids (with non-empty
+  fallback anchors for punctuation-only tags and no duplicate ids from multiple
+  tag directives on one page). Path claiming and post-membership checks are
+  O(1)/linear rather than O(n²).
+- **Social cards** — card PNG paths strip only the trailing suffix (distinct
+  pages no longer overwrite one PNG), missing cards restore into
+  `<site_dir>/<cards_dir>/`, absolute `cache_dir` is created unconditionally,
+  invalid icon/typography colors raise `PluginError` (honouring `log: true`),
+  and `overflow: shrink` uses binary search over font sizes instead of linear
+  recursion (~0.8s instead of ~40s on a 2,000-word title).
+- **`build_frontend.py --fetch-twemoji`** — added a 30s download timeout and
+  validates a staged download before replacing the vendored twemoji directory,
+  so a failed fetch no longer wipes the existing SVG set.
+
+- **Link rename, quick-fix and `DocumentLink` ranges** — edits use exact raw
+  destination spans (`destStart`/`destEnd`), so `<…>` links, titles, spaces,
+  parentheses in labels and badge links rename cleanly without leftover text.
+  Quick fixes preserve `#anchor` fragments; `resolveLinkTarget` handles `/root`
+  paths from docs root, skips external/protocol-relative URLs, strips `?query`,
+  decodes `%20` and rejects exact `..` escapes; and `parseDocsDir` rejects
+  absolute paths, drive letters and `..` segments so `docs_dir: /../outside`
+  cannot escape the workspace.
+- **Folder rename in Explorer** — post-move folder rename derives old→new
+  mappings from the new locations and rewrites inbound links from outside the
+  folder as well as links inside it, without re-moving files VS Code moved.
+- **Multi-root commands and Python settings** — rename commands and auto-rename
+  are registered once and routed to the owning workspace folder instead of the
+  last registered root winning. `pythonPath` and `rememberedPython` use folder
+  resource scoping (`rememberedPython` is now `resource`-scoped).
+- **Environment probes, installs and Init** — `runCapture` ignores stderr so
+  noisy interpreters cannot deadlock a full pipe, probes have a 15s timeout and
+  stdout cap, pip/install/init progress is cancellable and kills the child,
+  system-wide `--break-system-packages` installs require modal confirmation,
+  venv detection uses `sys.prefix != sys.base_prefix`, and Init targets the
+  active or explicitly selected folder rather than an already-configured root.
 
 - **The copyright notice rendered HTML entities literally** — autoescaping
   applied to `config.copyright`, so `Copyright &copy; 2025` reached the page as

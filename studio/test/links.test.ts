@@ -49,6 +49,8 @@ import {
   invalidateSlugRules,
   findHeadingForAnchor,
   FALLBACK_SLUG_RULES,
+  linkDestEditRange,
+  isExternalLinkTarget,
 } from '../src/links';
 
 describe('links helpers', () => {
@@ -740,9 +742,12 @@ describe('computeFolderRename', () => {  let tmp: string;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('renames links into a moved folder', () => {
+  it('renames links into a moved folder (post-move disk state)', () => {
+    // computeFolderRename runs from onDidRenameFiles, AFTER the folder moved;
+    // the pre-move disk state pinned the exact bug that made it find 0 files.
     fs.writeFileSync(path.join(tmp, 'docs', 'guide', 'a.md'), '# A\n');
     fs.writeFileSync(path.join(tmp, 'docs', 'index.md'), '# I\n\n[See](guide/a.md)\n');
+    fs.renameSync(path.join(tmp, 'docs', 'guide'), path.join(tmp, 'docs', 'ref'));
     const { files, edits } = computeFolderRename(tmp, 'guide', 'ref');
     assert.strictEqual(files.size, 1);
     assert.strictEqual(files.get(path.join(tmp, 'docs', 'guide', 'a.md')),
@@ -984,5 +989,153 @@ describe('companion rename (auto-rename semantics)', () => {
     assert.ok(files.has(baseOld), 'base companion should be renamed');
     assert.strictEqual(files.get(baseOld), path.join(tmp, 'docs', 'migratdsfion.md'));
     void edits;
+  });
+});
+
+describe('link destination spans & exact edits (audit fixes)', () => {
+  function applyEdits(source: string, edits: Array<{ start: number; end: number; text: string }>): string {
+    const sorted = [...edits].sort((a, b) => b.start - a.start);
+    let out = source;
+    for (const e of sorted) {
+      out = out.slice(0, e.start) + e.text + out.slice(e.end);
+    }
+    return out;
+  }
+
+  it('exposes exact destStart/destEnd for <…>, padding spaces, titles and label parens', () => {
+    for (const src of [
+      '[x](<old.md#sec>)',
+      '[x](  old.md#sec  )',
+      '[x](old.md#sec "Title")',
+      '[x](old.md#sec \'Title\')',
+      'See [the (old) page](old.md#sec) end',
+      '[![badge](img.svg)](old.md#sec)',
+    ]) {
+      const links = extractLinks(src);
+      assert.strictEqual(links.length, 1, src);
+      assert.strictEqual(links[0].dest, 'old.md#sec');
+      assert.strictEqual(src.slice(links[0].destStart, links[0].destEnd), 'old.md#sec');
+      assert.strictEqual(src[links[0].offset], '(');
+    }
+  });
+
+  it('matches outer link of badge links without emitting a conflicting inner edit', () => {
+    const src = '[![badge](img.svg)](guide/page.md)';
+    const links = extractLinks(src);
+    assert.deepStrictEqual(links.map((l) => l.dest), ['guide/page.md']);
+    const { start, end } = linkDestEditRange(links[0]);
+    assert.strictEqual(applyEdits(src, [{ start, end, text: './new.md' }]), '[![badge](img.svg)](./new.md)');
+  });
+
+  it('computeDocumentRename leaves clean results on angle brackets, spaces, titles and parens labels', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'docsforge-spans-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'docsforge.yml'), 'site_name: T\ndocs_dir: docs\n');
+      const cases: Array<[string, string]> = [
+        ['[x](<old.md#sec>)', '[x](./new.md#sec)'],
+        ['[x](  old.md#sec  )', '[x](./new.md#sec)'],
+        ['[x](old.md#sec "Title")', '[x](./new.md#sec)'],
+        ['See [the (old) page](old.md#sec) end', 'See [the (old) page](./new.md#sec) end'],
+      ];
+      fs.writeFileSync(path.join(tmp, 'docs', 'a.md'), cases.map(([s]) => s).join('\n') + '\n');
+      fs.writeFileSync(path.join(tmp, 'docs', 'old.md'), '# Old\n');
+      const { edits } = computeDocumentRename(tmp, 'old.md', 'new');
+      const aPath = path.join(tmp, 'docs', 'a.md');
+      const fileEdits = edits.get(aPath)!;
+      const result = applyEdits(cases.map(([s]) => s).join('\n'), fileEdits);
+      assert.strictEqual(result, cases.map(([, expected]) => expected).join('\n'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('computeAnchorRenameEdits replaces only the fragment on angle-bracketed and paren-label links', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'docsforge-anchor-spans-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'docsforge.yml'), 'site_name: T\ndocs_dir: docs\n');
+      const src = 'See [the (old) page](<old.md#old-sec>) and [t](old.md#old-sec) end';
+      fs.writeFileSync(path.join(tmp, 'docs', 'a.md'), src + '\n');
+      fs.writeFileSync(path.join(tmp, 'docs', 'old.md'), '# Old Sec\n');
+      const { edits } = computeAnchorRenameEdits(tmp, 'old.md', 'old-sec', 'new-sec');
+      const aPath = path.join(tmp, 'docs', 'a.md');
+      const result = applyEdits(src, edits.get(aPath)!);
+      assert.strictEqual(result, 'See [the (old) page](<old.md#new-sec>) and [t](old.md#new-sec) end');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveLinkTarget skips external schemes, // URLs, queries, %20 and root-relative paths safely', () => {
+    const docs = '/site/docs';
+    for (const ext of [
+      'https://example.com/guide/page.md', 'mailto:a@b.com', 'data:text/plain,x',
+      'tel:+123', '//cdn.example.com/a.md',
+    ]) {
+      assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', ext), null, ext);
+      assert.strictEqual(isExternalLinkTarget(ext), true, ext);
+    }
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', 'guide/page.md?x=1#frag')?.srcUri, 'a/guide/page.md');
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', 'my%20page.md')?.srcUri, 'a/my page.md');
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', 'bad%zz.md')?.srcUri, 'a/bad%zz.md');
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', '/top.md')?.srcUri, 'top.md');
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', '/')?.srcUri, '');
+    assert.strictEqual(resolveLinkTarget(docs, 'index.md', '..'), null);
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', '/..'), null);
+    assert.strictEqual(resolveLinkTarget(docs, 'a/b.md', '%2e%2e/%2e%2e/secret.md'), null);
+  });
+
+  it('parseDocsDir rejects absolute paths, traversal and flow values, keeps quoted # and comments', () => {
+    for (const bad of ['/docs', '/../outside', 'C:\\docs', 'D:/docs', '..', '../x', 'a/../../b', '{a: b}', '[a]', '#docs']) {
+      assert.strictEqual(parseDocsDir(`docs_dir: ${bad}\n`), null, bad);
+    }
+    assert.strictEqual(parseDocsDir('docs_dir: docs # comment\n'), 'docs');
+    assert.strictEqual(parseDocsDir('docs_dir: "a#b"\n'), 'a#b');
+    assert.strictEqual(parseDocsDir('docs_dir: a#b\n'), 'a#b');
+    assert.strictEqual(parseDocsDir('docs_dir: # only comment\n'), null);
+    assert.strictEqual(parseDocsDir("docs_dir: '#docs'\n"), '#docs');
+    assert.strictEqual(parseDocsDir('docs_dir: "my docs" # comment\n'), 'my docs');
+  });
+});
+
+describe('computeFolderRename post-move disk state', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'docsforge-postmove-'));
+    fs.mkdirSync(path.join(tmp, 'docs', 'guide'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'docsforge.yml'), 'site_name: T\ndocs_dir: docs\n');
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('rewrites inbound links from outside AND relative links between moved docs post-move', () => {
+    // index.md links into guide; guide/a.md links to sibling b.md and to ../outside.md.
+    fs.writeFileSync(path.join(tmp, 'docs', 'guide', 'a.md'), '[sib](b.md) and [out](../outside.md)\n');
+    fs.writeFileSync(path.join(tmp, 'docs', 'guide', 'b.md'), '[back](./a.md)\n');
+    fs.writeFileSync(path.join(tmp, 'docs', 'outside.md'), '[in](guide/a.md)\n');
+    fs.writeFileSync(path.join(tmp, 'docs', 'index.md'), '# I\n\n[See](guide/a.md)\n');
+
+    // Simulate VS Code Explorer folder move BEFORE onDidRenameFiles fires.
+    fs.renameSync(path.join(tmp, 'docs', 'guide'), path.join(tmp, 'docs', 'ref'));
+
+    const { files, edits } = computeFolderRename(tmp, 'guide', 'ref');
+    // files reports oldAbs -> newAbs for callers to inspect; VS Code already moved them.
+    assert.strictEqual(files.get(path.join(tmp, 'docs', 'guide', 'a.md')), path.join(tmp, 'docs', 'ref', 'a.md'));
+
+    const apply = (rel: string) => {
+      const abs = path.join(tmp, 'docs', rel);
+      let text = fs.readFileSync(abs, 'utf-8');
+      for (const e of [...(edits.get(abs) ?? [])].sort((a, b) => b.start - a.start)) {
+        text = text.slice(0, e.start) + e.text + text.slice(e.end);
+      }
+      return text;
+    };
+    assert.strictEqual(apply('index.md'), '# I\n\n[See](./ref/a.md)\n');
+    assert.strictEqual(apply('outside.md'), '[in](./ref/a.md)\n');
+    // Sibling links inside the moved folder still resolve (`b.md` relative to ref/).
+    assert.strictEqual(apply('ref/a.md'), '[sib](./b.md) and [out](../outside.md)\n');
+    assert.strictEqual(apply('ref/b.md'), '[back](./a.md)\n');
   });
 });

@@ -74,8 +74,6 @@ def _marz_lang_list(lang) -> list[str]:
             out.append(code)
     return out
 
-# Matches data-search-* attributes stripped from page content before indexing.
-DATA_SEARCH_ATTRS_PATTERN = re.compile(r"\s?data-search-\w+=\"[^\"]+\"")
 
 # Heading tags that delimit index sections.
 HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -220,7 +218,7 @@ class SearchPlugin(BasePlugin[SearchConfig]):
         locale = self._locale_for_page(page)
         if page.file.src_uri not in self._indexed_this_build:
             self.index_page_entries(page)
-        page.content = DATA_SEARCH_ATTRS_PATTERN.sub("", page.content)
+
         # Tell the frontend which search index this locale page should use.
         context["search_index_url"] = self._search_index_url(locale)
 
@@ -325,10 +323,13 @@ class SearchPlugin(BasePlugin[SearchConfig]):
         # Marz update can remove their docs from the binary index too.
         current_uris = self._current_source_uris(config)
         changed = self._changed_uris.setdefault(locale, set())
+        old_locs = self._old_locations.setdefault(locale, {})
         for uri in list(cache.keys()):
             if uri not in current_uris:
+                old_locs[uri] = [e.get("location", "") for e in cache[uri]]
                 del cache[uri]
                 changed.add(uri)
+
 
         # If the cache is empty/corrupted, rebuild by re-rendering sources.
         if not cache:
@@ -725,13 +726,28 @@ class Section:
         return self.el.is_excluded()
 
 
+# Block-level start tags that implicitly close an open <p> (HTML5).
+P_CLOSE_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "details", "dialog", "div",
+    "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
+    "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "nav",
+    "ol", "p", "pre", "search", "section", "summary", "table", "ul",
+})
+
+# Scope boundaries beyond which an open <p> or <li> is not implicitly closed.
+_SCOPE_BOUNDARIES = frozenset({
+    "applet", "button", "caption", "html", "marquee", "object", "table", "td", "template", "th",
+})
+_LIST_BOUNDARIES = frozenset({"table", "td", "th", "caption", "button", "object", "template"})
+
+
 class Parser(HTMLParser):
     """Parse HTML into sections for search indexing."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.skip_tags = {"object", "script", "style"}
-        self._skip_ids: set[int] = set()
+        self._skip_count = 0
         self.keep = {"p", "code", "pre", "li", "ol", "ul", "sub", "sup"}
         self.context = []
         self.section = None
@@ -739,18 +755,72 @@ class Parser(HTMLParser):
 
     def _is_skipped(self):
         """Return True if the current context is inside skipped content."""
-        return any(
-            el.tag in self.skip_tags or id(el) in self._skip_ids
-            for el in self.context
-        )
+        return self._skip_count > 0
+
+    def _open_index(self, tag):
+        """Return stack index of the nearest open *tag*, or None."""
+        for i in range(len(self.context) - 1, -1, -1):
+            if self.context[i].tag == tag:
+                return i
+        return None
+
+    def _pop_one(self):
+        """Pop the innermost open element, keeping skip and tag state balanced."""
+        el = self.context.pop()
+        if el._skip:
+            self._skip_count -= 1
+            return
+
+        if self.section is not None and self.section.depth > len(self.context):
+            for section in reversed(self.data):
+                if section.depth <= len(self.context):
+                    self.section.depth = float("inf")
+                    self.section = section
+                    break
+
+        if el.tag in self.keep and not self._is_skipped():
+            data = self.section.title if self.section.el in self.context else self.section.text
+            index = el._mark_index
+            if index is not None and index < len(data) and data[index] == f"<{el.tag}>":
+                for i in range(index + 1, len(data)):
+                    if not data[i].isspace():
+                        index = len(data)
+                        break
+                if len(data) > index:
+                    del data[index:]
+                else:
+                    data.append(f"</{el.tag}>")
+
+    def _close_scope(self, tag, boundaries):
+        """Implicitly close an open *tag* unless a scope boundary precedes it."""
+        for i in range(len(self.context) - 1, -1, -1):
+            open_tag = self.context[i].tag
+            if open_tag == tag:
+                while len(self.context) > i:
+                    self._pop_one()
+                return
+            if open_tag in boundaries:
+                return
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        el = Element(tag, attrs)
-        if tag not in void:
-            self.context.append(el)
-        else:
+        if tag in P_CLOSE_TAGS:
+            self._close_scope("p", _SCOPE_BOUNDARIES)
+        if tag == "li":
+            self._close_scope("li", _LIST_BOUNDARIES | {"ul", "ol"})
+
+        if tag in void:
             return
+        el = Element(tag, attrs)
+        el._mark_index = None
+        el._skip = (
+            tag in self.skip_tags
+            or "data-search-exclude" in attrs
+            or attrs.get("class") == "linenodiv"
+        )
+        if el._skip:
+            self._skip_count += 1
+        self.context.append(el)
 
         if tag in HEADING_TAGS:
             depth = len(self.context)
@@ -767,56 +837,24 @@ class Parser(HTMLParser):
             self.section = Section(Element("hx"))
             self.data.append(self.section)
 
-        for key, value in attrs.items():
-            if key == "data-search-exclude":
-                self._skip_ids.add(id(el))
-                return
-            if key == "class" and value == "linenodiv":
-                self._skip_ids.add(id(el))
-                return
-
-        # `tag in self.keep` is checked first on purpose: `_is_skipped` walks the
-        # whole open-element stack, and most tags (div, span, table, td…) are not
-        # in `keep`, so testing membership first skips that walk entirely. Both
-        # operands are pure, so the order cannot change the result.
+        if el._skip:
+            return
         if tag in self.keep and not self._is_skipped():
-            data = self.section.text
-            if self.section.el in self.context:
-                data = self.section.title
+            data = self.section.title if self.section.el in self.context else self.section.text
+            el._mark_index = len(data)
             data.append(f"<{tag}>")
 
     def handle_endtag(self, tag):
-        if not self.context or self.context[-1] != tag:
-            return
+        for i in range(len(self.context) - 1, -1, -1):
+            if self.context[i].tag == tag:
+                while len(self.context) > i:
+                    self._pop_one()
+                return
+            # A </p> implicitly closes open inline elements; other end tags do
+            # not close across an open <p> boundary (HTML5 adoption rules).
+            if self.context[i].tag == "p" and tag != "p":
+                return
 
-        if self.section.depth > len(self.context):
-            for section in reversed(self.data):
-                if section.depth <= len(self.context):
-                    self.section.depth = float("inf")
-                    self.section = section
-                    break
-
-        el = self.context.pop()
-        if id(el) in self._skip_ids:
-            self._skip_ids.discard(id(el))
-            return
-
-        # Membership first for the same reason as handle_starttag: skip the
-        # stack walk for tags that can never contribute.
-        if tag in self.keep and not self._is_skipped():
-            data = self.section.text
-            if self.section.el in self.context:
-                data = self.section.title
-            index = data.index(f"<{tag}>")
-            for i in range(index + 1, len(data)):
-                if not data[i].isspace():
-                    index = len(data)
-                    break
-            if len(data) > index:
-                while len(data) > index:
-                    data.pop()
-            else:
-                data.append(f"</{tag}>")
 
     def handle_data(self, data):
         if self._is_skipped():
@@ -841,6 +879,7 @@ class Parser(HTMLParser):
                 self.section.text.append(data)
         else:
             self.section.text.append(escape(data, quote=False))
+
 
 
 # Self-closing tags

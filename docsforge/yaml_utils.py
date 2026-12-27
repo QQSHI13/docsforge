@@ -5,6 +5,7 @@ import importlib
 import logging
 import os
 import os.path
+import threading
 from collections.abc import Mapping
 from typing import IO, TYPE_CHECKING, Any
 
@@ -34,11 +35,13 @@ def _construct_python_name(
         raise exceptions.ConfigurationError(
             f"Could not resolve python/name tag {suffix!r}: expected 'module.attr'"
         )
-    # `!!python/name:` can name any module, but the mkdocs-compatible uses are
-    # Markdown helpers (slugify functions, etc.). Log anything else so an
-    # unexpected import in a semi-trusted config is at least visible at -v.
-    if not module_name.startswith(("markdown", "pymdownx")):
-        log.debug(f"!!python/name tag imports non-Markdown module {module_name!r} (tag {suffix!r})")
+    # Only Markdown-related modules may be imported via !!python/name: the check
+    # must run before importlib so a disallowed local module never executes.
+    allowed_prefixes = ("markdown.", "pymdownx.", "material.", "materialx.", "docsforge.", "markdown", "pymdownx")
+    if not module_name.startswith(allowed_prefixes):
+        raise exceptions.ConfigurationError(
+            "!!python/name tag only allows markdown, pymdownx, material, materialx and docsforge modules"
+        )
     try:
         module = importlib.import_module(module_name)
         value: Any = module
@@ -129,13 +132,26 @@ class RelativeDirPlaceholder(_DirPlaceholder):
         super().__init__(config, suffix)
 
     def value(self) -> str:
-        current_page = self.config._current_page
+        current_page = getattr(_render_page_local, "page", None) or self.config._current_page
         if current_page is None:
             raise exceptions.ConfigurationError(
                 "The current file is not set for the '!relative' tag. "
                 "It cannot be used in this context; the intended usage is within `markdown_extensions`."
             )
         return os.path.dirname(os.path.join(self.config.docs_dir, current_page.file.src_path))
+
+
+# Per-thread current page override so parallel page.render() calls do not race
+# on the shared `config._current_page` attribute when resolving `!relative`.
+_render_page_local = threading.local()
+
+
+def set_render_current_page(page) -> None:
+    """Set or clear the thread-local current page used by `!relative`."""
+    if page is None:
+        _render_page_local.page = None
+    else:
+        _render_page_local.page = page
 
 
 def get_yaml_loader(loader=yaml.SafeLoader, config: DocsForgeConfig | None = None):

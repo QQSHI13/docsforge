@@ -44,6 +44,11 @@
     "workspaceContains:mkdocs.yaml"
   ],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
   "contributes": {
     "commands": [
       {
@@ -208,6 +213,7 @@
         },
         "docsforge.rememberedPython": {
           "type": "string",
+          "scope": "resource",
           "default": "",
           "description": "Python interpreter the extension resolved (e.g. a project .venv). Managed automatically; set docsforge.pythonPath to override."
         },

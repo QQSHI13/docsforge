@@ -54,6 +54,7 @@ def serve(
     watch_theme: bool = False,
     watch: list[str] | None = None,
     *,
+    strict: bool | None = None,
     host: str | None = None,
     open_in_browser: bool = True,
     **kwargs,
@@ -84,29 +85,15 @@ def serve(
         def get_config_file() -> str | BinaryIO | None:
             return config_file.name if getattr(config_file, "closed", False) else config_file
 
-    # Cache loaded config by config-file mtime+size so incremental serve
-    # rebuilds don't pay the ~1-2s config-loading cost every time. Both are
-    # compared: mtime alone can reuse a mutated config when an edit lands
-    # inside the filesystem timestamp granularity.
-    _config_cache: dict[str, tuple[tuple[int, int] | None, DocsForgeConfig]] = {}
-
+    # Do NOT reuse a previously built config object across rebuilds: build()
+    # and plugins mutate config state (plugin caches, site_url, nav/theme
+    # state), and plugin objects are now fresh per load_config call anyway.
     def get_config():
         cf = get_config_file()
-        if isinstance(cf, str):
-            try:
-                st = os.stat(cf)
-                stat_key = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                stat_key = None
-            cached = _config_cache.get(cf)
-            if cached is not None and cached[0] == stat_key:
-                config = cached[1]
-            else:
-                config = load_config(config_file=cf, **kwargs)
-                _config_cache[cf] = (stat_key, config)
-        else:
-            # BinaryIO (e.g. stdin) cannot be cached by mtime; reload each time.
-            config = load_config(config_file=cf, **kwargs)
+        load_kwargs = dict(kwargs)
+        if strict is not None and "strict" not in load_kwargs:
+            load_kwargs["strict"] = strict
+        config = load_config(config_file=cf, **load_kwargs)
 
         # Extend watch list only once per config object to avoid duplicates.
         # Track on the config object itself: a `set[id(config)]` is unsafe

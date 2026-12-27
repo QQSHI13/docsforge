@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 import pytest
 
+from docsforge import fetch as fetch_mod
 from docsforge.core import privacy as privacy_mod
 from docsforge.core.privacy import PrivacyPlugin
 from docsforge.exceptions import PluginError
@@ -89,10 +90,14 @@ class TestPathSanitization:
         url = urlparse("https://example.com/assets/style.css")
         assert plugin._path_from_url(url) == "example.com/assets/style.css"
 
-    def test_path_from_url_rejects_traversal(self, plugin: PrivacyPlugin):
+    def test_path_from_url_normalizes_traversal(self, plugin: PrivacyPlugin):
         url = urlparse("https://example.com/../../etc/passwd")
-        with pytest.raises(PluginError):
-            plugin._path_from_url(url)
+        path = plugin._path_from_url(url)
+        assert path == "example.com/etc/passwd"
+        assert ".." not in path.split("/")
+        assert plugin._path_from_url(
+            urlparse("https://example.com/a/../etc/passwd")
+        ) == "example.com/etc/passwd"
 
     def test_path_from_url_preserves_leading_dot_dir(self, plugin: PrivacyPlugin):
         """Leading dot segments like .icons must not be rewritten to _icons."""
@@ -161,7 +166,7 @@ class TestFetchRedirectValidation:
             assert kwargs.get("allow_redirects") is False
             return responses[url]
 
-        monkeypatch.setattr(privacy_mod.requests, "get", fake_get)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", fake_get)
         file = self._make_file(tmp_path, "https://example.com/app.js")
 
         with caplog.at_level("WARNING", logger="docsforge.core.privacy"):
@@ -190,7 +195,7 @@ class TestFetchRedirectValidation:
         def fake_get(url, **kwargs):
             return responses[url]
 
-        monkeypatch.setattr(privacy_mod.requests, "get", fake_get)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", fake_get)
         file = self._make_file(tmp_path, "https://example.com/app.js")
         assert plugin._fetch(file, config=SimpleNamespace()) is True
 
@@ -215,7 +220,7 @@ class TestFetchRedirectValidation:
         def fake_get(url, **kwargs):
             return response
 
-        monkeypatch.setattr(privacy_mod.requests, "get", fake_get)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", fake_get)
         file = self._make_file(tmp_path, "https://fonts.googleapis.com/css")
         assert plugin._fetch(file, config=SimpleNamespace()) is True
         assert file.dest_uri.endswith(".css"), file.dest_uri
@@ -297,7 +302,7 @@ class TestQueueRace:
                 200, {"content-type": "application/javascript"}, b"ok()", url=url
             )
 
-        monkeypatch.setattr(privacy_mod.requests, "get", blocking_get)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", blocking_get)
         url = urlparse("https://cdn.example/slow.js")
         cfg = self._cfg(tmp_path)
 
@@ -340,7 +345,7 @@ class TestQueueRace:
             calls.append(url)
             raise requests.ConnectionError("down")
 
-        monkeypatch.setattr(privacy_mod.requests, "get", always_fail)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", always_fail)
         url = urlparse("https://cdn.example/flaky.js")
         cfg = self._cfg(tmp_path)
         # Pre-warm fails in the background...
@@ -368,7 +373,7 @@ class TestQueueRace:
                 200, {"content-type": "application/javascript"}, b"ok()", url=url
             )
 
-        monkeypatch.setattr(privacy_mod.requests, "get", gated_get)
+        monkeypatch.setattr(fetch_mod._SESSION, "get", gated_get)
         url = urlparse("https://cdn.example/once.js")
         cfg = self._cfg(tmp_path)
         t = threading.Thread(

@@ -82,6 +82,8 @@ class I18nPlugin(BasePlugin[I18nConfig]):
         self._base_key_lookup: dict[str, str] = {}
         self._default_files_by_key: dict[str, File] = {}
         self._locale_navs: dict[str, Navigation] = {}
+        self._fixed_nav_ids: set[int] = set()
+        self._nav_pages_by_uri: dict[int, dict[str, object]] = {}
 
     def _get_languages(self, config: DocsForgeConfig) -> list[I18nLanguageConfig]:
         """Return configured languages from plugin config or extra.i18n_languages."""
@@ -267,6 +269,9 @@ class I18nPlugin(BasePlugin[I18nConfig]):
         # parallel page rendering.
         from docsforge.nav import _add_parent_links, _add_previous_and_next_links
 
+        self._locale_navs = {}
+        self._fixed_nav_ids.clear()
+        self._nav_pages_by_uri.clear()
         self._locale_navs[self.default_locale] = nav
         for locale in self.locales:
             if locale == self.default_locale:
@@ -412,7 +417,9 @@ class I18nPlugin(BasePlugin[I18nConfig]):
             # so translated frontmatter titles are available. Ensure nav titles
             # use explicit translations when configured, and that fallback nav
             # entries copied from the default page carry the correct title.
-            self._fix_locale_nav_titles(locale_nav, locale)
+            if id(locale_nav) not in self._fixed_nav_ids:
+                self._fix_locale_nav_titles(locale_nav, locale)
+                self._fixed_nav_ids.add(id(locale_nav))
             # Activate the current page in the locale nav so the sidebar/top bar
             # highlight the right item. Compare src_uri (not File identity):
             # fallback entries are distinct Pages sharing the default File
@@ -421,11 +428,16 @@ class I18nPlugin(BasePlugin[I18nConfig]):
             # thread-local render view: the counterpart is a different object
             # from the rendering page, so without this the highlight would be
             # lost under parallel builds.
-            for nav_page in locale_nav.pages:
-                if nav_page.file.src_uri == page.file.src_uri:
-                    nav_page.active = True
-                    mark_rendering_active(nav_page)
-                    break
+            pages_by_uri = self._nav_pages_by_uri.get(id(locale_nav))
+            if pages_by_uri is None:
+                pages_by_uri = {}
+                for nav_page in locale_nav.pages:
+                    pages_by_uri.setdefault(nav_page.file.src_uri, nav_page)
+                self._nav_pages_by_uri[id(locale_nav)] = pages_by_uri
+            nav_page = pages_by_uri.get(page.file.src_uri)
+            if nav_page is not None:
+                nav_page.active = True
+                mark_rendering_active(nav_page)
 
         # Expose the site base URL so the language switcher can rewrite its
         # links client-side after instant navigation.

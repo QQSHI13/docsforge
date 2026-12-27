@@ -16,7 +16,10 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
-import { venvPythonPath, parseDocsforgeVersion, isEditableDirectUrl, pipFlagPrefix } from './pure';
+import {
+  venvPythonPath, parseDocsforgeVersion, isEditableDirectUrl, pipFlagPrefix,
+  resolveConfiguredPythonPath, isPathInsideDir,
+} from './pure';
 
 /** Result of a probe/install attempt. */
 export interface EnvironmentState {
@@ -35,23 +38,61 @@ export interface EnvironmentState {
 /** Well-known interpreters, best first. */
 const CANDIDATES = ['python3', 'python', 'py'];
 
-/** Whether a command runs successfully (exit code 0). */
+const PROBE_TIMEOUT_MS = 15000;
+const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
+
+function killQuietly(proc: ReturnType<typeof spawn>): void {
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    /* already exited */
+  }
+}
+
+/** Whether a command runs successfully (exit code 0), with a hard timeout. */
 function runOk(command: string, args: string[]): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
     const proc = spawn(command, args, { stdio: 'ignore' });
-    proc.on('error', () => resolve(false));
-    proc.on('close', (code) => resolve(code === 0));
+    const done = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      killQuietly(proc);
+      done(false);
+    }, PROBE_TIMEOUT_MS);
+    proc.on('error', () => { killQuietly(proc); done(false); });
+    proc.on('close', (code) => done(code === 0));
   });
 }
 
-/** Capture stdout of a short command; resolves to '' on failure. */
+/** Capture stdout of a short command; resolves to '' on failure or timeout.
+ *  stderr is ignored (never piped without draining) and stdout capped at 10 MB. */
 function runCapture(command: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
+    let settled = false;
     let out = '';
-    const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    proc.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-    proc.on('error', () => resolve(''));
-    proc.on('close', (code) => resolve(code === 0 ? out : ''));
+    const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const done = (value: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      killQuietly(proc);
+      done('');
+    }, PROBE_TIMEOUT_MS);
+    proc.stdout?.on('data', (d: Buffer) => {
+      if (out.length < MAX_CAPTURE_BYTES) {
+        out += d.toString();
+      }
+    });
+    proc.on('error', () => { killQuietly(proc); done(''); });
+    proc.on('close', (code) => done(code === 0 ? out.slice(0, MAX_CAPTURE_BYTES) : ''));
   });
 }
 
@@ -89,13 +130,23 @@ export async function checkDocsforgeEditable(python: string): Promise<boolean> {
 
 /** Whether the interpreter is PEP 668 externally-managed (Debian/Ubuntu
  *  system Pythons refuse `pip install` without `--break-system-packages`;
- *  venvs never carry the marker). Cached per interpreter path. */
-const externallyManagedCache = new Map<string, boolean>();
+ *  venvs never carry the marker). Short-lived cache keyed by binary mtime so
+ *  venv recreation is never served a stale answer. */
+const externallyManagedCache = new Map<string, { value: boolean; expiresAt: number }>();
+const EXTERNALLY_MANAGED_TTL_MS = 30000;
 
 export async function isExternallyManaged(python: string): Promise<boolean> {
-  const hit = externallyManagedCache.get(python);
-  if (hit !== undefined) {
-    return hit;
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(python).mtimeMs;
+  } catch {
+    /* bare command on PATH */
+  }
+  const key = `${python}:${mtimeMs}`;
+  const now = Date.now();
+  const hit = externallyManagedCache.get(key);
+  if (hit && hit.expiresAt > now) {
+    return hit.value;
   }
   const out = await runCapture(python, [
     '-c',
@@ -104,7 +155,7 @@ export async function isExternallyManaged(python: string): Promise<boolean> {
     + 'sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")))',
   ]);
   const value = out.trim() === 'True';
-  externallyManagedCache.set(python, value);
+  externallyManagedCache.set(key, { value, expiresAt: now + EXTERNALLY_MANAGED_TTL_MS });
   return value;
 }
 
@@ -122,6 +173,9 @@ async function userSitePath(python: string): Promise<string | null> {
  *  `<root>/docsforge/templates/.icons` path only exists inside a docsforge
  *  checkout, never in a user project). Null when undiscoverable. */
 export async function installedIconsDir(workspaceRoot: string): Promise<string | null> {
+  if (!vscode.workspace.isTrusted) {
+    return null;
+  }
   const python = await resolvePython(workspaceRoot);
   if (!python) {
     return null;
@@ -147,23 +201,28 @@ export async function installedIconsDir(workspaceRoot: string): Promise<string |
  *  4. python3 / python / py on PATH
  */
 export async function resolvePython(workspaceRoot: string): Promise<string | null> {
-  const configured = vscode.workspace
-    .getConfiguration('docsforge')
-    .get<string>('pythonPath', 'python')
-    .trim();
-  if (configured && configured !== 'python') {
-    return (await validateInterpreter(configured)) ? configured : null;
-  }
+  const scope = vscode.Uri.file(workspaceRoot);
+  // Untrusted workspace: never execute workspace-controlled .venv or settings
+  // pythonPath/rememberedPython — only PATH interpreters.
+  if (vscode.workspace.isTrusted) {
+    const configured = resolveConfiguredPythonPath(
+      vscode.workspace.getConfiguration('docsforge', scope).get<string>('pythonPath', 'python'),
+      workspaceRoot,
+    );
+    if (configured && configured !== 'python') {
+      return (await validateInterpreter(configured)) ? configured : null;
+    }
 
-  const remembered = vscode.workspace.getConfiguration('docsforge')
-    .get<string>('rememberedPython', '');
-  if (remembered && await validateInterpreter(remembered)) {
-    return remembered;
-  }
+    const remembered = vscode.workspace.getConfiguration('docsforge', scope)
+      .get<string>('rememberedPython', '');
+    if (remembered && await validateInterpreter(remembered)) {
+      return remembered;
+    }
 
-  const venv = venvPythonPath(workspaceRoot);
-  if (venv && (await validateInterpreter(venv))) {
-    return venv;
+    const venv = venvPythonPath(workspaceRoot);
+    if (venv && (await validateInterpreter(venv))) {
+      return venv;
+    }
   }
 
   for (const cand of CANDIDATES) {
@@ -190,18 +249,20 @@ export async function probePython(python: string): Promise<EnvironmentState> {
   if (!version) {
     return { python, docsforgeVersion: null, installKind: 'missing', editable: false, location: null };
   }
-  const [location, editable, userSite] = await Promise.all([
+  const [location, editable, userSite, venvOut] = await Promise.all([
     docsforgeLocation(python),
     checkDocsforgeEditable(python),
     userSitePath(python),
+    runCapture(python, ['-c', 'import sys; print(sys.prefix != sys.base_prefix)']),
   ]);
   if (editable) {
     return { python, docsforgeVersion: version, installKind: 'editable', editable: true, location };
   }
-  if (userSite && location && location.startsWith(userSite)) {
+  if (userSite && location && isPathInsideDir(location, userSite)) {
     return { python, docsforgeVersion: version, installKind: 'user', editable: false, location };
   }
-  const inVenv = python.includes('.venv') || (!!location && location.includes('.venv'));
+  const inVenv = venvOut.trim() === 'True'
+    || (venvOut.trim() !== 'False' && (python.includes('.venv') || (!!location && location.includes('.venv'))));
   return {
     python,
     docsforgeVersion: version,
@@ -224,39 +285,42 @@ async function candidatePythons(workspaceRoot: string): Promise<string[]> {
       out.push(p);
     }
   };
-  const configured = vscode.workspace
-    .getConfiguration('docsforge')
-    .get<string>('pythonPath', 'python')
-    .trim();
-  if (configured && configured !== 'python') {
-    if (await validateInterpreter(configured)) {
-      push(configured);
-    } else if (!warnedBadPython.has(configured)) {
-      warnedBadPython.add(configured);
-      void (async () => {
-        try {
-          const action = await vscode.window.showWarningMessage(
-            `DocsForge: "docsforge.pythonPath" points at ${configured}, which failed to run. ` +
-              'Falling back to other interpreters; fix the setting to use it.',
-            'Open Settings',
-          );
-          if (action === 'Open Settings') {
-            await vscode.commands.executeCommand('workbench.action.openSettings', 'docsforge.pythonPath');
+  if (vscode.workspace.isTrusted) {
+    const scope = vscode.Uri.file(workspaceRoot);
+    const configured = resolveConfiguredPythonPath(
+      vscode.workspace.getConfiguration('docsforge', scope).get<string>('pythonPath', 'python'),
+      workspaceRoot,
+    );
+    if (configured && configured !== 'python') {
+      if (await validateInterpreter(configured)) {
+        push(configured);
+      } else if (!warnedBadPython.has(configured)) {
+        warnedBadPython.add(configured);
+        void (async () => {
+          try {
+            const action = await vscode.window.showWarningMessage(
+              `DocsForge: "docsforge.pythonPath" points at ${configured}, which failed to run. ` +
+                'Falling back to other interpreters; fix the setting to use it.',
+              'Open Settings',
+            );
+            if (action === 'Open Settings') {
+              await vscode.commands.executeCommand('workbench.action.openSettings', 'docsforge.pythonPath');
+            }
+          } catch {
+            /* notification plumbing must never reject */
           }
-        } catch {
-          /* notification plumbing must never reject */
-        }
-      })();
+        })();
+      }
     }
-  }
-  const remembered = vscode.workspace.getConfiguration('docsforge')
-    .get<string>('rememberedPython', '');
-  if (remembered && (await validateInterpreter(remembered))) {
-    push(remembered);
-  }
-  const venv = venvPythonPath(workspaceRoot);
-  if (venv && (await validateInterpreter(venv))) {
-    push(venv);
+    const remembered = vscode.workspace.getConfiguration('docsforge', scope)
+      .get<string>('rememberedPython', '');
+    if (remembered && (await validateInterpreter(remembered))) {
+      push(remembered);
+    }
+    const venv = venvPythonPath(workspaceRoot);
+    if (venv && (await validateInterpreter(venv))) {
+      push(venv);
+    }
   }
   for (const cand of CANDIDATES) {
     if (await runOk(cand, ['--version'])) {
@@ -295,13 +359,16 @@ export type InstallPick =
   | { kind: 'cancelled' };
 
 /** Remember an explicitly chosen interpreter so later resolves reuse it. */
-async function rememberPython(python: string): Promise<void> {
+async function rememberPython(workspaceRoot: string, python: string): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('docsforge', vscode.Uri.file(workspaceRoot));
   try {
-    await vscode.workspace.getConfiguration('docsforge').update(
-      'rememberedPython', python, vscode.ConfigurationTarget.Workspace,
-    );
+    await cfg.update('rememberedPython', python, vscode.ConfigurationTarget.WorkspaceFolder);
   } catch {
-    /* settings write is best-effort */
+    try {
+      await cfg.update('rememberedPython', python, vscode.ConfigurationTarget.Workspace);
+    } catch {
+      /* settings write is best-effort */
+    }
   }
 }
 
@@ -343,8 +410,10 @@ export async function pickInstall(
   if (withEngine.length === 1) {
     return { kind: 'picked', state: withEngine[0] };
   }
-  const remembered = vscode.workspace.getConfiguration('docsforge')
-    .get<string>('rememberedPython', '');
+  const remembered = vscode.workspace.isTrusted
+    ? vscode.workspace.getConfiguration('docsforge', vscode.Uri.file(workspaceRoot))
+      .get<string>('rememberedPython', '')
+    : '';
   if (!forceAsk) {
     const hit = withEngine.find((s) => s.python === remembered);
     if (hit) {
@@ -381,21 +450,61 @@ export async function pickInstall(
   if (!choice) {
     return { kind: 'cancelled' };
   }
-  await rememberPython(choice.state.python);
+  await rememberPython(workspaceRoot, choice.state.python);
   return { kind: 'picked', state: choice.state };
 }
 
-/** Run a command, streaming stdout/stderr to the DocsForge output panel. */
+/** Run a command, streaming stdout/stderr to the DocsForge output panel.
+ *  Kills the child on spawn error, cancellation, or timeout (15 min cap). */
 function runStreamed(
   python: string, args: string[], cwd: string, onLine: (line: string) => void,
+  cancelSignal?: { isCancellationRequested: boolean; onCancellationRequested(cb: () => void): vscode.Disposable },
 ): Promise<number | null> {
   return new Promise((resolve) => {
     const proc = spawn(python, args, { cwd, env: { ...process.env, FORCE_COLOR: '1' } });
-    proc.stdout.on('data', (d: Buffer) => onLine(d.toString()));
-    proc.stderr.on('data', (d: Buffer) => onLine(d.toString()));
-    proc.on('error', (err) => onLine(`Failed to run: ${err.message}\n`));
-    proc.on('close', (code) => resolve(code));
+    let settled = false;
+    let cancelSub: vscode.Disposable | undefined;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cancelSub?.dispose();
+      resolve(code);
+    };
+    const timer = setTimeout(() => {
+      killQuietly(proc);
+      onLine('Command timed out.\n');
+      finish(null);
+    }, 15 * 60 * 1000);
+    if (cancelSignal) {
+      cancelSub = cancelSignal.onCancellationRequested(() => {
+        killQuietly(proc);
+        finish(null);
+      });
+      if (cancelSignal.isCancellationRequested) {
+        killQuietly(proc);
+        finish(null);
+        return;
+      }
+    }
+    proc.stdout?.on('data', (d: Buffer) => onLine(d.toString()));
+    proc.stderr?.on('data', (d: Buffer) => onLine(d.toString()));
+    proc.on('error', (err) => {
+      killQuietly(proc);
+      onLine(`Failed to run: ${err.message}\n`);
+      finish(null);
+    });
+    proc.on('close', (code) => finish(code));
   });
+}
+
+async function confirmBreakSystemPackages(): Promise<boolean> {
+  const choice = await vscode.window.showWarningMessage(
+    'Install into the system Python with --break-system-packages?',
+    { modal: true },
+    'Install',
+  );
+  return choice === 'Install';
 }
 
 /** Install docsforge with the given pip arguments inside a progress UI. */
@@ -404,16 +513,18 @@ async function pipInstall(
   label: string, onLine: (line: string) => void,
 ): Promise<boolean> {
   return vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: label, cancellable: false },
-    async () => {
+    { location: vscode.ProgressLocation.Notification, title: label, cancellable: true },
+    async (progress, token) => {
       onLine(`$ ${python} -m pip install ${pipArgs.join(' ')}\n`);
       const code = await runStreamed(
-        python, ['-m', 'pip', 'install', ...pipArgs], workspaceRoot, onLine,
+        python, ['-m', 'pip', 'install', ...pipArgs], workspaceRoot, onLine, token,
       );
       if (code !== 0) {
-        vscode.window.showErrorMessage(
-          `DocsForge install failed (pip exited ${code}). See the DocsForge Output panel.`,
-        );
+        if (!token.isCancellationRequested) {
+          vscode.window.showErrorMessage(
+            `DocsForge install failed (pip exited ${code}). See the DocsForge Output panel.`,
+          );
+        }
         return false;
       }
       return true;
@@ -435,6 +546,10 @@ export async function upgradeDocsforge(
 ): Promise<boolean> {
   const target = `docsforge==${version}`;
   const flags = pipFlagPrefix(installKind, await isExternallyManaged(python));
+  if (installKind === 'system' && flags.includes('--break-system-packages')
+    && !(await confirmBreakSystemPackages())) {
+    return false;
+  }
   const pipArgs = [...flags, '--upgrade', target];
   const flagText = flags.length ? `${flags.join(' ')} ` : '';
   const manual = `${python} -m pip install ${flagText}--upgrade "${target}"`;
@@ -504,15 +619,14 @@ export async function ensureDocsforge(
     return null;
   }
 
-  const cfg = vscode.workspace.getConfiguration('docsforge');
   if (choice.value === 'venv') {
     const venv = venvPythonPath(workspaceRoot)!;
-    const venvDir = venv.replace(/(Scripts|bin)[/\\]python(\.exe)?$/, '');
+    const venvDir = path.dirname(path.dirname(venv));
     const ok = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'Creating virtual environment…', cancellable: false },
-      async () => {
+      { location: vscode.ProgressLocation.Notification, title: 'Creating virtual environment…', cancellable: true },
+      async (_progress, token) => {
         onLine(`$ ${state.python} -m venv ${venvDir}\n`);
-        const code = await runStreamed(state.python, ['-m', 'venv', venvDir], workspaceRoot, onLine);
+        const code = await runStreamed(state.python, ['-m', 'venv', venvDir], workspaceRoot, onLine, token);
         return code === 0;
       },
     );
@@ -528,10 +642,15 @@ export async function ensureDocsforge(
     if (!installed) {
       return null;
     }
-    await cfg.update('rememberedPython', venvPython, vscode.ConfigurationTarget.Workspace);
+    await rememberPython(workspaceRoot, venvPython);
     return venvPython;
   }
 
+  if (choice.value === 'global' && globalFlags.includes('--break-system-packages')) {
+    if (!(await confirmBreakSystemPackages())) {
+      return null;
+    }
+  }
   const pipArgs = choice.value === 'user'
     ? [...userFlags, '--upgrade', 'docsforge']
     : [...globalFlags, '--upgrade', 'docsforge'];

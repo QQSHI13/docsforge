@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from pathlib import Path
+from uuid import uuid4
 
 try:
     import minify
@@ -140,8 +142,33 @@ class MinifyPlugin(BasePlugin[MinifyConfig]):
         """Minify HTML page content. Always enabled."""
         if minify is None:
             return output
+        # minify-go mangles JS '<' inside inline SVG/MathML <script> and
+        # collapses whitespace in style="white-space:pre..." blocks.
+        if re.search(r"<(svg|math)\b[\s\S]*?<script\b", output, re.IGNORECASE):
+            return output
+        saved: dict[str, str] = {}
+        prefix = f"ws{uuid4().hex}"
+
+        def _stash(m: re.Match) -> str:
+            key = f"{prefix}{len(saved)}x"
+            saved[key] = m.group(3)
+            return m.group(1) + key
+
+        pattern = re.compile(
+            r"(<([a-zA-Z][\w-]*)(?=[^>]*\bstyle\s*=\s*"
+            r"(?:\"[^\"]*\bwhite-space\s*:\s*(?:pre|pre-wrap|break-spaces)\b"
+            r"|'[^']*\bwhite-space\s*:\s*(?:pre|pre-wrap|break-spaces)\b"
+            r"|[^>\s]*\bwhite-space\s*:\s*(?:pre|pre-wrap|break-spaces)\b))[^>]*>)"
+            r"([\s\S]*?)(?=</\2\s*>)",
+            re.IGNORECASE,
+        )
+        output = pattern.sub(_stash, output)
         try:
-            return minify.string("text/html", output)
+            result = minify.string("text/html", output)
+            for key, inner in saved.items():
+                result = result.replace(key, inner)
+            return result
+
         except Exception as e:
             # The minifier is a CFFI-loaded native library — a failure must
             # not take down the build; serve the unminified page instead.

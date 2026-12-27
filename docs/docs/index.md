@@ -74,7 +74,7 @@ docsforge serve
 
     ---
 
-    Write TikZ diagrams as `.tex` files. Auto-compiled to SVG at build time (requires a LaTeX toolchain).
+    Write TikZ diagrams as `.tex` files. Compiled to SVG with `tikz: true` (requires a LaTeX toolchain).
 
 -   :material-rss-box:{ .lg .middle } &nbsp; **Blogging**
 
@@ -114,7 +114,7 @@ That's it. Your documentation site is now running at [localhost:8000](http://loc
 | Definition lists | :material-check-bold: Zero config |
 | Abbreviations | :material-check-bold: Zero config |
 | Content tabs | :material-check-bold: Zero config |
-| Diagrams (Mermaid, TikZ) | :material-check-bold: Zero config |
+| Diagrams (Mermaid built-in; TikZ with `tikz: true`) | :material-check-bold: Zero config |
 | Emojis | :material-check-bold: Zero config |
 | Blog | :material-check-bold: Zero config |
 | Tags | :material-check-bold: Zero config |

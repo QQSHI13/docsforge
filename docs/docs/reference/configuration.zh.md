@@ -299,7 +299,7 @@ exclude_docs: |
 
 ### `tikz`
 
-启用 TikZ 图表编译。`docs_dir` 下包含 `\begin{tikzpicture}`（或位于 `tikz/` 目录）的 `.tex` 文件会在构建时编译为 SVG。需要 LaTeX 工具链（`latex`/`pdflatex` + `dvisvgm`/`pdf2svg`）；不可用时构建会警告并跳过编译。
+启用 TikZ 图表编译（默认关闭，需显式设置 `tikz: true` 才会编译 `.tex` 文件）。`docs_dir` 下包含 `\begin{tikzpicture}`（或位于 `tikz/` 目录）的 `.tex` 文件会在构建时编译为 SVG。需要 LaTeX 工具链（`latex`/`pdflatex` + `dvisvgm`/`pdf2svg`）；不可用时构建会警告并跳过编译。
 
 没有 `\documentclass` 的源文件（只有图表内容）会自动包装为 standalone 文档，并预载默认数学前言 —— `amsmath`、`amssymb`、`tikz`、`pgfplots`、`tikz-cd` 和 `tkz-euclide`，因此图表只需写：
 
@@ -317,7 +317,7 @@ tikz: true
 
 | 类型 | 默认值 | 必填 |
 |------|---------|----------|
-| `boolean` | `null`（自动） | 否 |
+| `boolean` | `null`（默认关闭，需显式设为 `true` 才编译） | 否 |
 
 ---
 

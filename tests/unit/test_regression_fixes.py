@@ -144,6 +144,8 @@ class TestConcurrencyClamp:
         from tests.unit.test_build import _load_config
 
         cfg = _load_config(tmp_path)
+        # Run on_config so plugins initialise per-build state (e.g. TagsPlugin.filter).
+        cfg.plugins.on_config(cfg)
         cfg.concurrency = 0
         monkeypatch.chdir(tmp_path)
 
@@ -254,7 +256,7 @@ class TestEpochWaitTimeout:
         # Simulate an in-flight rebuild that never completes.
         server._wanted_epoch = server._visible_epoch + 9999
 
-        environ = {"PATH_INFO": "/index.html"}
+        environ = {"PATH_INFO": "/index.html", "HTTP_HOST": "127.0.0.1"}
         responses = []
 
         def start_response(status, headers):

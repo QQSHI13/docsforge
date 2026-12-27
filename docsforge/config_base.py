@@ -181,9 +181,10 @@ class Config(UserDict):
                 value = self.get(key)
                 self[key] = config_option.validate(value)
                 warnings.extend((key, w) for w in config_option.warnings)
-                config_option.reset_warnings()
             except ValidationError as e:
                 failed.append((key, e))
+            finally:
+                config_option.reset_warnings()
 
         for key in set(self.keys()) - self._schema_keys:
             warnings.append((key, f"Unrecognised configuration name: {key}"))
@@ -198,9 +199,10 @@ class Config(UserDict):
             try:
                 config_option.pre_validation(self, key_name=key)
                 warnings.extend((key, w) for w in config_option.warnings)
-                config_option.reset_warnings()
             except ValidationError as e:
                 failed.append((key, e))
+            finally:
+                config_option.reset_warnings()
 
         return failed, warnings
 
@@ -212,9 +214,10 @@ class Config(UserDict):
             try:
                 config_option.post_validation(self, key_name=key)
                 warnings.extend((key, w) for w in config_option.warnings)
-                config_option.reset_warnings()
             except ValidationError as e:
                 failed.append((key, e))
+            finally:
+                config_option.reset_warnings()
 
         return failed, warnings
 
@@ -368,7 +371,12 @@ def load_config(
     # Then load the options to overwrite anything in the config.
     cfg.load_dict(options)
 
-    errors, warnings = cfg.validate()
+    try:
+        errors, warnings = cfg.validate()
+    except TypeError as e:
+        raise exceptions.ConfigurationError(
+            f"Invalid configuration value type in {config_file_path or 'docsforge.yml'}: {e}"
+        ) from e
 
     for config_name, warning in warnings:
         log.warning(f"Config value '{config_name}': {warning}")

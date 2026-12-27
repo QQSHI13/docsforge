@@ -165,19 +165,19 @@ class TestDuplicateKeys:
 class TestPythonNameTag:
     def test_unresolvable_module_reports_helpful_error(self, tmp_path):
         cfg = tmp_path / "cfg.yml"
-        cfg.write_text("slugify: !!python/name:not_a_real_module_xyz.func\n")
+        cfg.write_text("slugify: !!python/name:markdown_nonexistent_xyz.func\n")
         with open(cfg, "rb") as fd, pytest.raises(exceptions.ConfigurationError) as excinfo:
             yaml_load(fd)
         message = str(excinfo.value)
-        assert "not_a_real_module_xyz.func" in message
+        assert "markdown_nonexistent_xyz.func" in message
         assert "module.attr" in message
 
     def test_unresolvable_attribute_reports_helpful_error(self, tmp_path):
         cfg = tmp_path / "cfg.yml"
-        cfg.write_text("slugify: !!python/name:json.not_a_real_attr\n")
+        cfg.write_text("slugify: !!python/name:markdown.nonexistent_attr_xyz\n")
         with open(cfg, "rb") as fd, pytest.raises(exceptions.ConfigurationError) as excinfo:
             yaml_load(fd)
-        assert "not_a_real_attr" in str(excinfo.value)
+        assert "nonexistent_attr_xyz" in str(excinfo.value)
 
     def test_resolvable_tag_returns_the_object(self, tmp_path):
         cfg = tmp_path / "cfg.yml"
@@ -188,12 +188,23 @@ class TestPythonNameTag:
         with open(cfg, "rb") as fd:
             assert callable(yaml_load(fd)["value"])
 
-    def test_non_markdown_module_is_logged_at_debug(self, tmp_path, caplog):
+    def test_non_markdown_module_is_rejected(self, tmp_path):
         cfg = tmp_path / "cfg.yml"
         cfg.write_text("value: !!python/name:json.dumps\n")
-        with caplog.at_level("DEBUG", logger="docsforge.yaml_utils"), open(cfg, "rb") as fd:
+        with open(cfg, "rb") as fd, pytest.raises(exceptions.ConfigurationError, match="only allows"):
             yaml_load(fd)
-        assert any("non-Markdown module" in r.message for r in caplog.records)
+
+    def test_disallowed_local_module_rejected_before_import(self, tmp_path, monkeypatch):
+        marker = tmp_path / "imported.txt"
+        (tmp_path / "evil_audit_mod.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('pwned')\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        cfg = tmp_path / "cfg.yml"
+        cfg.write_text("value: !!python/name:evil_audit_mod.something\n")
+        with open(cfg, "rb") as fd, pytest.raises(exceptions.ConfigurationError, match="only allows"):
+            yaml_load(fd)
+        assert not marker.exists(), "disallowed module top-level code must never run"
 
     def test_markdown_module_is_not_logged(self, tmp_path, caplog):
         cfg = tmp_path / "cfg.yml"

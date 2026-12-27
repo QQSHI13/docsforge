@@ -15,6 +15,10 @@ import {
   tryLoadValidation,
   slugifyHeading,
   renameHeadingLine,
+  computeAnchorRenameEdits,
+  computeDocumentRename,
+  relativeLinkTarget,
+  linkDestEditRange,
 } from '../src/links';
 
 describe('studio fixes', () => {
@@ -230,4 +234,49 @@ describe('studio fixes', () => {
       assert.strictEqual(slugifyHeading('Hello_World'), slugifyHeading('hello_world'));
     });
   });
+});
+
+describe('link edit application (audit fix 2)', () => {
+  function applyEdits(source: string, edits: Array<{ start: number; end: number; text: string }>): string {
+    let out = source;
+    for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+      out = out.slice(0, e.start) + e.text + out.slice(e.end);
+    }
+    return out;
+  }
+
+  it('quick-fix style full-span replacement preserves #install via relativeLinkTarget', () => {
+    for (const src of ['[x](<missing.md#install>)', '[x](  missing.md#install  )', '[x](missing.md#install "T")']) {
+      const [link] = extractLinks(src);
+      const span = linkDestEditRange(link);
+      const fixed = relativeLinkTarget('index.md', 'guide/page.md', 'install');
+      assert.strictEqual(applyEdits(src, [{ start: span.start, end: span.end, text: fixed }]), `[x](./guide/page.md#install)`);
+    }
+  });
+
+  it('computeDocumentRename and computeAnchorRenameEdits splice exact ranges on disk', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'docsforge-fixes-span-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'docsforge.yml'), 'site_name: T\ndocs_dir: docs\n');
+      fs.writeFileSync(path.join(tmp, 'docs', 'index.md'), '[a](<old.md#old-sec>)\n');
+      fs.writeFileSync(path.join(tmp, 'docs', 'old.md'), '# Old Sec\n');
+      const { edits } = computeDocumentRename(tmp, 'old.md', 'new');
+      const idx = path.join(tmp, 'docs', 'index.md');
+      const afterRename = applyEdits('[a](<old.md#old-sec>)\n', edits.get(idx)!);
+      assert.strictEqual(afterRename, '[a](./new.md#old-sec)\n');
+      fs.writeFileSync(idx, afterRename);
+      const anchorEdits = computeAnchorRenameEdits(tmp, 'new.md', 'old-sec', 'fresh-sec').edits;
+      assert.strictEqual(applyEdits(afterRename, anchorEdits.get(idx)!), '[a](./new.md#fresh-sec)\n');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('package.json declares untrustedWorkspaces unsupported and resource-scoped rememberedPython', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
+    assert.deepStrictEqual(pkg.capabilities, { untrustedWorkspaces: { supported: false } });
+    assert.strictEqual(pkg.contributes.configuration.properties['docsforge.rememberedPython'].scope, 'resource');
+  });
+
 });

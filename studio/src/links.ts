@@ -10,6 +10,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+/** Relative link target from `fromSrcUri` to `toSrcUri`, preserving any `#anchor`. */
+export function relativeLinkTarget(fromSrcUri: string, toSrcUri: string, anchor?: string): string {
+  let rel = path.posix.relative(path.posix.dirname(fromSrcUri), toSrcUri);
+  if (!rel.startsWith('.')) {
+    rel = `./${rel}`;
+  }
+  return anchor !== undefined ? `${rel}#${anchor}` : rel;
+}
+
 /** Canonical docs-relative path: forward slashes only, and collapse any
  *  doubled separator a user may have typed. Link targets and srcUris travel
  *  through many code paths; normalizing once at the boundary keeps the
@@ -34,17 +43,43 @@ export function docAbsPathSafe(
   return absPath === base.slice(0, -1) || absPath.startsWith(base) ? absPath : null;
 }
 
+/** Whether a markdown target is external (URL scheme or `//host`) rather than a local file. */
+export function isExternalLinkTarget(target: string): boolean {
+  const t = target.trim();
+  return /^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith('//');
+}
+
 /** Resolve a link target relative to a source file (posix semantics). */
 export function resolveLinkTarget(
   docsDirAbs: string, srcUri: string, target: string,
 ): { absPath: string; srcUri: string } | null {
-  const normalized = normalizeDocPath(target);
-  const base = path.posix.join(path.posix.dirname(srcUri), normalized);
-  const norm = path.posix.normalize(base);
-  if (norm.startsWith('../')) {
+  if (isExternalLinkTarget(target)) {
+    return null;
+  }
+  const withoutQueryOrHash = normalizeDocPath(target.trim()).split('#', 1)[0].split('?', 1)[0];
+  let decoded = withoutQueryOrHash;
+  try {
+    decoded = decodeURIComponent(withoutQueryOrHash);
+  } catch {
+    /* malformed percent-encoding: keep the raw path */
+  }
+  if (isExternalLinkTarget(decoded)) {
+    return null;
+  }
+  const isRootAbs = decoded.startsWith('/');
+  const relTarget = isRootAbs ? decoded.replace(/^\/+/, '') : decoded;
+  const base = isRootAbs
+    ? path.posix.normalize(relTarget)
+    : path.posix.normalize(path.posix.join(path.posix.dirname(srcUri), relTarget));
+  if (base === '..' || base.startsWith('../') || path.posix.isAbsolute(base)) {
     return null; // escapes docs dir
   }
-  const absPath = path.join(docsDirAbs, ...norm.split('/'));
+  const norm = base === '.' ? '' : base;
+  const absPath = path.join(docsDirAbs, ...norm.split('/').filter(Boolean));
+  const relCheck = path.relative(docsDirAbs, absPath);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    return null;
+  }
   return { absPath, srcUri: norm };
 }
 
@@ -57,54 +92,150 @@ export function splitAnchor(dest: string): { target: string; anchor?: string } {
   return { target: dest.slice(0, hash), anchor: dest.slice(hash + 1) };
 }
 
+export interface ExtractedLink {
+  dest: string;
+  /** Absolute index of the link's opening `(`. */
+  offset: number;
+  /** Absolute index where the raw destination starts (inside `<…>` / after leading spaces). */
+  destStart: number;
+  /** Absolute index where the raw destination ends (before title, trailing spaces, or `>`). */
+  destEnd: number;
+  line: number;
+  /** Start/end of the whole inline link (`[![..](..)](..)` included), for hit-testing. */
+  labelStart: number;
+  linkEnd: number;
+}
+
+/** Content range inside `(` … `)` to replace when rewriting a link destination:
+ *  replacing the full inner span drops surrounding `<…>`, padding spaces and
+ *  trailing titles cleanly without leaving stale tails behind. */
+export function linkDestEditRange(
+  link: { offset: number; destStart: number; destEnd: number; linkEnd?: number },
+): { start: number; end: number } {
+  if (link.linkEnd !== undefined && link.linkEnd > link.offset) {
+    return { start: link.offset + 1, end: link.linkEnd - 1 };
+  }
+  return { start: link.offset + 1, end: link.destEnd };
+}
+
 /** Find all links in a markdown source: [text](dest) and ![alt](dest).
  *  Fenced code blocks and inline code spans are masked first (same length,
  *  so offsets stay valid): documented examples must not produce diagnostics,
  *  jumps, or link rewrites. */
-export function extractLinks(source: string): Array<{ dest: string; offset: number; line: number }> {
+export function extractLinks(source: string): ExtractedLink[] {
   return extractLinksRaw(maskCode(source));
 }
 
-/** Raw link scan without code masking (internal; tests).
- *  `offset` is the absolute index of the `(` that opens the destination, so
- *  `offset + 1` is the destination itself — the convention every consumer
- *  already assumes (rename edits, quick fixes, `indexOf('(', offset)`).
- *  It used to record the match start (`[`), which left every edit computed as
- *  `offset + 1 … offset + 1 + dest.length` straddling the link label: renames
- *  rewrote the wrong characters. */
-export function extractLinksRaw(source: string): Array<{ dest: string; offset: number; line: number }> {
-  const links: Array<{ dest: string; offset: number; line: number }> = [];
-  // The destination group accepts both forms the engine renders:
-  //   [a](<my page.md>)  angle-bracketed - spaces need no quoting
-  //   [a](my page.md)    bare, with spaces (python-markdown allows it even
-  //                      though CommonMark forbids unescaped spaces here)
-  //   [a](x.md "title")  bare + optional title
-  // The old `([^)\s]+)` stopped at the first space, so every space-containing
-  // link was invisible: rename left it pointing at a 404, and no hover,
-  // definition or quick-fix fired on it. The whole parenthesised run is
-  // captured and split below instead.
-  const re = /!?\[[^\]]*\]\(\s*(<[^>\n]*>|[^)\n]*?)\s*\)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(source)) !== null) {
-    const raw = m[1].trim();
-    let dest: string;
-    if (raw.startsWith('<') && raw.endsWith('>')) {
-      dest = raw.slice(1, -1).trim();
-    } else {
-      // Drop a trailing title: `x.md "t"`, `x.md 't'`, `x.md (t)`.
-      dest = raw.replace(/\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/, '').trim();
+/** Raw link scan without code masking. `offset` stays at the opening `(`;
+ *  `destStart`..`destEnd` is the exact slice to replace when editing a link
+ *  (excluding `<`, `>`, surrounding whitespace, and any trailing title).
+ *  Bracket-depth label matching handles nested labels like `[![badge](i.png)](g.md)`;
+ *  outer matches are consumed whole so inner images never overlap their edit range. */
+export function extractLinksRaw(source: string): ExtractedLink[] {
+  const links: ExtractedLink[] = [];
+  const newlines: number[] = [];
+  for (let i = 0; i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) newlines.push(i);
+  }
+  const lineAt = (pos: number) => {
+    let lo = 0, hi = newlines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (newlines[mid] < pos) lo = mid + 1; else hi = mid;
     }
-    if (!dest) {
+    return lo;
+  };
+  const skipWs = (from: number, limit: number) => {
+    let p = from;
+    while (p < limit && /\s/.test(source[p])) p++;
+    return p;
+  };
+
+  let i = 0;
+  while (i < source.length) {
+    const bracket = source.indexOf('[', i);
+    if (bracket === -1) break;
+    const start = bracket > 0 && source[bracket - 1] === '!' ? bracket - 1 : bracket;
+    let depth = 1;
+    let j = bracket + 1;
+    while (j < source.length && depth > 0) {
+      const ch = source[j];
+      if (ch === '\\') { j += 2; continue; }
+      if (ch === '[') depth++;
+      else if (ch === ']') depth--;
+      j++;
+    }
+    if (depth !== 0) {
+      i = bracket + 1;
       continue;
     }
-    // Accept both separators: a target written `guide\foo.md` (the habit on
-    // Windows) must resolve with posix math below, otherwise every definition,
-    // hover, rename and quick fix silently misses it. The swap is 1:1, so the
-    // recorded offsets stay valid.
-    dest = normalizeDocPath(dest);
-    const openParen = m[0].indexOf('(');
-    const line = source.slice(0, m.index).split('\n').length - 1;
-    links.push({ dest, offset: m.index + openParen, line });
+    // j is one past the label's closing `]`; require `](`.
+    if (source[j] !== '(') {
+      i = bracket + 1;
+      continue;
+    }
+    const offset = j;
+    const openPos = skipWs(j + 1, source.length);
+    let destStart = -1;
+    let destEnd = -1;
+    let linkEnd = -1;
+
+    if (source[openPos] === '<') {
+      const closeAngle = source.indexOf('>', openPos + 1);
+      if (closeAngle !== -1 && !source.slice(openPos + 1, closeAngle).includes('\n')) {
+        const afterAngle = skipWs(closeAngle + 1, source.length);
+        // Optional title after `<dest>` (e.g. `<a.md> "title"`), then `)`.
+        const tailMatch = /^\s*(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^)\n]*\))\s*)?\)/.exec(
+          source.slice(closeAngle + 1, closeAngle + 2000),
+        );
+        if (source[afterAngle] === ')' || tailMatch) {
+          linkEnd = source[afterAngle] === ')' ? afterAngle + 1 : afterAngle + tailMatch![0].length;
+          const inner = source.slice(openPos + 1, closeAngle);
+          destStart = openPos + 1 + (inner.length - inner.trimStart().length);
+          destEnd = destStart + inner.trim().length;
+        }
+      }
+    } else {
+      // Bare destination: find closing `)` balancing nested parens depth.
+      let parenDepth = 0;
+      let k = openPos;
+      for (; k < source.length; k++) {
+        const ch = source[k];
+        if (ch === '\\') { k++; continue; }
+        if (ch === '\n') break;
+        if (ch === '(') parenDepth++;
+        else if (ch === ')') {
+          if (parenDepth === 0) { linkEnd = k + 1; break; }
+          parenDepth--;
+        }
+      }
+      if (linkEnd !== -1) {
+        const inner = source.slice(openPos, linkEnd - 1);
+        // Strip an optional trailing title (`"..."`, `'...'`, `(...)`).
+        const titleMatch = /^(.*?)\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\([^()]*\))\s*$/.exec(inner);
+        const trimmed = (titleMatch ? titleMatch[1] : inner).trim();
+        if (trimmed) {
+          const lead = inner.length - inner.trimStart().length;
+          destStart = openPos + lead;
+          destEnd = destStart + trimmed.length;
+        }
+      }
+    }
+
+    if (destStart !== -1 && destEnd > destStart && linkEnd !== -1) {
+      links.push({
+        dest: normalizeDocPath(source.slice(destStart, destEnd)),
+        offset,
+        destStart,
+        destEnd,
+        line: lineAt(start),
+        labelStart: start,
+        linkEnd,
+      });
+      i = linkEnd;
+    } else {
+      i = bracket + 1;
+    }
   }
   return links;
 }
@@ -128,19 +259,19 @@ export function extractHeadings(source: string): Array<{ level: number; title: s
  *  unquoted values and trailing `#` comments. */
 export function parseDocsDir(configText: string): string | null {
   const m = configText.match(
-    /^[ \t]*docs_dir[ \t]*:[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^#\n]*))/m,
+    /^[ \t]*docs_dir[ \t]*:[ \t]*(?:"([^"\n]*)"|'([^'\n]*)'|([^\n]*))/m,
   );
   if (!m) {
     return null;
   }
-  const raw = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-  if (!raw) {
+  const raw = (m[1] ?? m[2] ?? (m[3] ?? '').replace(/(^|[ \t]+)#.*$/, '')).trim();
+  if (!raw || raw.startsWith('{') || raw.startsWith('[')) {
     return null;
   }
-  // A path, not a YAML scalar: reject anything that would escape the
-  // workspace or that carries a nested mapping/flow value.
+  // A path, not a YAML scalar: reject anything absolute or escaping the
+  // workspace (any `..` segment, Windows drive path, or leading `/`).
   const value = normalizeDocPath(raw).replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!value.startsWith('/') && value.split('/').includes('..')) {
+  if (!value || value.startsWith('/') || /^[A-Za-z]:/.test(value) || value.split('/').includes('..')) {
     return null;
   }
   return value;
@@ -246,18 +377,18 @@ export function lineOfLink(source: string, dest: string): number | null {
 /** Link under a cursor column within one line (offsets are line-relative
  *  when the source is a single line), or null. Used so go-to-definition
  *  and hover act on the link at the cursor, not the line's first link. */
-export function linkAtPosition(
+export function linkAtPosition<T extends { dest: string; offset: number; line: number; labelStart?: number; linkEnd?: number }>(
   line: string,
-  links: Array<{ dest: string; offset: number; line: number }>,
+  links: T[],
   character: number,
-): { dest: string; offset: number; line: number } | null {
+): T | null {
   for (const link of links) {
     // `offset` is the opening paren; extend the hit range back over the
     // label so hovering/clicking `[text]` acts on the link too.
-    const label = line.lastIndexOf('[', link.offset);
+    const label = link.labelStart ?? line.lastIndexOf('[', link.offset);
     const start = label === -1 ? link.offset : label;
-    const close = line.indexOf(')', link.offset);
-    const end = close === -1 ? line.length : close + 1;
+    const close = link.linkEnd ? link.linkEnd - 1 : line.indexOf(')', link.offset);
+    const end = close === -1 || close < link.offset ? line.length : close + 1;
     if (character >= start && character <= end) {
       return link;
     }
@@ -526,11 +657,7 @@ export function computeDocumentRename(
       if (anchor) {
         newTarget += `#${anchor}`;
       }
-      fileEdits.push({
-        start: link.offset + 1, // skip '('
-        end: link.offset + 1 + link.dest.length,
-        text: newTarget,
-      });
+      fileEdits.push({ ...linkDestEditRange(link), text: newTarget });
     }
     if (fileEdits.length) {
       edits.set(doc.absPath, fileEdits);
@@ -594,11 +721,7 @@ export function computeRenameEdits(
       if (anchor) {
         newTarget += `#${anchor}`;
       }
-      fileEdits.push({
-        start: link.offset + 1, // skip '('
-        end: link.offset + 1 + link.dest.length,
-        text: newTarget,
-      });
+      fileEdits.push({ ...linkDestEditRange(link), text: newTarget });
     }
     if (fileEdits.length) {
       edits.set(doc.absPath, fileEdits);
@@ -727,11 +850,15 @@ export function computeAnchorRenameEdits(
         // Cross-page links cannot select an occurrence: ambiguous, leave it.
         continue;
       }
-      fileEdits.push({
-        start: link.offset + 1 + link.dest.indexOf('#') + 1,
-        end: link.offset + 1 + link.dest.length,
-        text: newSlug,
-      });
+      const rawSpan = source.slice(link.destStart, link.destEnd);
+      const hashPos = rawSpan.indexOf('#');
+      if (hashPos !== -1) {
+        fileEdits.push({
+          start: link.destStart + hashPos + 1,
+          end: link.destEnd,
+          text: newSlug,
+        });
+      }
     }
     if (fileEdits.length) {
       edits.set(doc.absPath, fileEdits);
@@ -843,7 +970,12 @@ export function formatMarkdown(source: string): string {
   return out.join('\n') + '\n';
 }
 
-/** Rename a folder (and everything under it) plus all links into it. */
+/** Rewrite links after a folder move (`onDidRenameFiles` fires post-move).
+ *  Walks current disk state, matching moved docs under `newDirSrc` and deriving
+ *  their pre-move srcUris as `oldDirSrc` + suffix. Computes inbound-link edits
+ *  for ALL walked files, resolving each link against the source doc's OLD
+ *  location and writing relative paths from its CURRENT location. `files` maps
+ *  oldAbs -> newAbs for reporting only — callers must NOT move them again. */
 export function computeFolderRename(
   workspaceRoot: string, oldDirSrc: string, newDirSrc: string,
 ): {
@@ -856,41 +988,55 @@ export function computeFolderRename(
   if (!fs.existsSync(docsDirAbs)) {
     return { files, edits };
   }
-  const oldPrefix = `${oldDirSrc}/`;
-  const renameMap = new Map<string, string>();
-  for (const doc of walkDocs(docsDirAbs)) {
-    if (doc.srcUri === oldDirSrc || doc.srcUri.startsWith(oldPrefix)) {
-      const newName = newDirSrc + doc.srcUri.slice(oldDirSrc.length);
-      renameMap.set(doc.srcUri, newName);
-      files.set(doc.absPath, path.join(docsDirAbs, ...newName.split('/')));
+  const newPrefix = `${newDirSrc}/`;
+  const docs = walkDocs(docsDirAbs);
+  // newSrcUri -> oldSrcUri for moved docs, plus the reverse lookup.
+  const oldOfNew = new Map<string, string>();
+  const newOfOld = new Map<string, string>();
+  for (const doc of docs) {
+    if (doc.srcUri === newDirSrc || doc.srcUri.startsWith(newPrefix)) {
+      const oldSrc = oldDirSrc + doc.srcUri.slice(newDirSrc.length);
+      oldOfNew.set(doc.srcUri, oldSrc);
+      newOfOld.set(oldSrc, doc.srcUri);
+      const oldAbs = path.join(docsDirAbs, ...oldSrc.split('/'));
+      if (!fs.existsSync(oldAbs)) {
+        files.set(oldAbs, doc.absPath);
+      }
     }
   }
-  for (const doc of walkDocs(docsDirAbs)) {
+  if (!newOfOld.size) {
+    return { files, edits };
+  }
+  for (const doc of docs) {
     const source = fs.readFileSync(doc.absPath, 'utf-8');
     const fileEdits: Array<{ start: number; end: number; text: string }> = [];
+    const sourceOldSrc = oldOfNew.get(doc.srcUri) ?? doc.srcUri;
     for (const link of extractLinks(source)) {
       const { target, anchor } = splitAnchor(link.dest);
       if (!target) {
         continue;
       }
-      const resolved = resolveLinkTarget(docsDirAbs, doc.srcUri, target);
-      if (!resolved || !renameMap.has(resolved.srcUri)) {
+      const resolved = resolveLinkTarget(docsDirAbs, sourceOldSrc, target);
+      if (!resolved) {
         continue;
       }
-      let newTarget = path.posix.relative(
-        path.posix.dirname(doc.srcUri), renameMap.get(resolved.srcUri)!,
-      );
+      const movedDest = newOfOld.get(resolved.srcUri);
+      const sourceMoved = oldOfNew.has(doc.srcUri);
+      if (!movedDest && !sourceMoved) {
+        continue;
+      }
+      const newDestSrc = movedDest ?? resolved.srcUri;
+      let newTarget = path.posix.relative(path.posix.dirname(doc.srcUri), newDestSrc);
       if (!newTarget.startsWith('.')) {
         newTarget = `./${newTarget}`;
       }
-      if (anchor) {
+      if (anchor !== undefined) {
         newTarget += `#${anchor}`;
       }
-      fileEdits.push({
-        start: link.offset + 1,
-        end: link.offset + 1 + link.dest.length,
-        text: newTarget,
-      });
+      if (newTarget === target || newTarget === link.dest) {
+        continue;
+      }
+      fileEdits.push({ ...linkDestEditRange(link), text: newTarget });
     }
     if (fileEdits.length) {
       edits.set(doc.absPath, fileEdits);

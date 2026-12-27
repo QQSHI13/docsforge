@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -468,36 +469,49 @@ def fetch_twemoji() -> None:
     docsforge/templates/ via copy_twemoji().
     """
     log.info("Fetching twemoji %s ...", TWEMOJI_TAG)
-    with urllib.request.urlopen(TWEMOJI_TARBALL_URL) as resp:
+    with urllib.request.urlopen(TWEMOJI_TARBALL_URL, timeout=30) as resp:
         data = resp.read()
 
     prefix = f"twemoji-{TWEMOJI_TAG.removeprefix('v')}"
     svg_dir = f"{prefix}/assets/svg/"
-    if TWEMOJI_SRC.exists():
-        shutil.rmtree(TWEMOJI_SRC)
-    TWEMOJI_SRC.mkdir(parents=True)
-    count = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar.getmembers():
-            name = member.name
-            if name.startswith(svg_dir) and name.endswith(".svg"):
-                out = TWEMOJI_SRC / Path(name).name
-                f = tar.extractfile(member)
-                if f is not None:
-                    out.write_bytes(f.read())
-                    count += 1
-            elif name in {f"{prefix}/{lic}" for lic in TWEMOJI_LICENSES}:
-                f = tar.extractfile(member)
-                if f is not None:
-                    (TWEMOJI_SRC / Path(name).name).write_bytes(f.read())
+    TWEMOJI_SRC.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=TWEMOJI_SRC.parent) as tmp:
+        staging = Path(tmp) / "twemoji"
+        staging.mkdir()
+        count = 0
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                name = member.name
+                if name.startswith(svg_dir) and name.endswith(".svg"):
+                    out = staging / Path(name).name
+                    f = tar.extractfile(member)
+                    if f is not None:
+                        out.write_bytes(f.read())
+                        count += 1
+                elif name in {f"{prefix}/{lic}" for lic in TWEMOJI_LICENSES}:
+                    f = tar.extractfile(member)
+                    if f is not None:
+                        (staging / Path(name).name).write_bytes(f.read())
+
+        if count == 0:
+            raise SystemExit(
+                f"build_frontend: twemoji fetch yielded 0 SVGs from {TWEMOJI_TAG} "
+                "(tarball layout may have changed) — existing source tree left "
+                "untouched, aborting."
+            )
+
+        backup = Path(tmp) / "backup"
+        had_existing = TWEMOJI_SRC.exists()
+        if had_existing:
+            TWEMOJI_SRC.rename(backup)
+        try:
+            staging.rename(TWEMOJI_SRC)
+        except Exception:
+            if had_existing and backup.exists():
+                backup.rename(TWEMOJI_SRC)
+            raise
 
     log.info("Wrote %d SVGs + licenses to %s", count, TWEMOJI_SRC)
-    if count == 0:
-        raise SystemExit(
-            f"build_frontend: twemoji fetch yielded 0 SVGs from {TWEMOJI_TAG} "
-            "(tarball layout may have changed) — source tree left with an "
-            "empty set, aborting before anything consumes it."
-        )
 
 
 def copy_twemoji() -> None:

@@ -73,7 +73,7 @@ docsforge serve
 
     ---
 
-    将 TikZ 编写为 `.tex` 文件。构建时自动编译为 SVG（需要 LaTeX 工具链）。
+    将 TikZ 编写为 `.tex` 文件。开启 `tikz: true` 后在构建时编译为 SVG（需要 LaTeX 工具链）。
 
 -   :material-rss-box:{ .lg .middle } &nbsp; **博客**
 
@@ -113,7 +113,7 @@ docsforge serve
 | 定义列表 | :material-check-bold: 零配置 |
 | 缩写 | :material-check-bold: 零配置 |
 | 内容标签页 | :material-check-bold: 零配置 |
-| 图表（Mermaid、TikZ） | :material-check-bold: 零配置 |
+| 图表（Mermaid 内置即用；TikZ 设 `tikz: true`） | :material-check-bold: 零配置 |
 | 表情符号 | :material-check-bold: 零配置 |
 | 博客 | :material-check-bold: 零配置 |
 | 标签 | :material-check-bold: 零配置 |

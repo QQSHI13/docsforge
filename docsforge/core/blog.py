@@ -25,6 +25,8 @@ from jinja2 import pass_context
 from jinja2.runtime import Context
 from markdown import Markdown
 from markdown.treeprocessors import Treeprocessor
+from markupsafe import Markup
+from markupsafe import escape as escape_attr
 from pymdownx.slugs import slugify
 from yaml import SafeLoader
 
@@ -212,8 +214,9 @@ class ExcerptTreeprocessor(Treeprocessor):
                 continue
 
             # The main headline should link to the post page, not to a specific
-            # anchor, which is why we remove the anchor in that case
-            path = get_relative_url(self.page.url, self.base.url)
+            # anchor, which is why we remove the anchor in that case. Links live
+            # on the view page (`base`), pointing to the post (`page`).
+            path = get_relative_url(self.base.url, self.page.url)
             if main:
                 el.set("href", path)
             else:
@@ -476,36 +479,42 @@ class Post(Page):
                     f"{e}"
                 )
 
-            # Hack: if the meta plugin is registered, we need to move the call
-            # to `on_page_markdown` here, because we need to merge the metadata
-            # of the post with the metadata of any meta files prior to creating
-            # the post configuration. To our current knowledge, it's the only
-            # way to allow posts to receive metadata from meta files, because
-            # posts must be loaded prior to constructing the navigation in
-            # `on_files` but the meta plugin first runs in `on_page_markdown`.
-            plugin: MetaPlugin = config.plugins.get("material/meta")
-            if plugin is None:
-                # The entry-point name is not guaranteed: a renamed, forked,
-                # or explicitly namespaced registration of the same plugin
-                # would miss the lookup above and .meta.yml files would be
-                # silently ignored for posts (surfacing later as confusing
-                # "expected created date" errors). Fall back to the class.
-                plugin = next(
-                    (
-                        p for p in config.plugins.values()
-                        if isinstance(p, MetaPlugin)
-                    ),
-                    None,
-                )
-            if plugin:
-                # `on_page_markdown` returns None to mean "keep the original
-                # markdown" (see the plugin event contract in plugin_base.py),
-                # so only replace the markdown when a string comes back.
-                result = plugin.on_page_markdown(
-                    self.markdown, page = self, config = config, files = None
-                )
-                if result is not None:
-                    self.markdown = result
+        if not isinstance(self.meta, dict):
+            raise PluginError(
+                f"Error reading metadata of post '{path}' in '{docs}':\n"
+                f"Expected front matter to be a mapping, got {type(self.meta).__name__}"
+            )
+
+        # Hack: if the meta plugin is registered, we need to move the call
+        # to `on_page_markdown` here, because we need to merge the metadata
+        # of the post with the metadata of any meta files prior to creating
+        # the post configuration. To our current knowledge, it's the only
+        # way to allow posts to receive metadata from meta files, because
+        # posts must be loaded prior to constructing the navigation in
+        # `on_files` but the meta plugin first runs in `on_page_markdown`.
+        plugin: MetaPlugin = config.plugins.get("material/meta")
+        if plugin is None:
+            # The entry-point name is not guaranteed: a renamed, forked,
+            # or explicitly namespaced registration of the same plugin
+            # would miss the lookup above and .meta.yml files would be
+            # silently ignored for posts (surfacing later as confusing
+            # "expected created date" errors). Fall back to the class.
+            plugin = next(
+                (
+                    p for p in config.plugins.values()
+                    if isinstance(p, MetaPlugin)
+                ),
+                None,
+            )
+        if plugin:
+            # `on_page_markdown` returns None to mean "keep the original
+            # markdown" (see the plugin event contract in plugin_base.py),
+            # so only replace the markdown when a string comes back.
+            result = plugin.on_page_markdown(
+                self.markdown, page = self, config = config, files = None
+            )
+            if result is not None:
+                self.markdown = result
 
         # Initialize post configuration, but remove all keys that this plugin
         # doesn't care about, or they will be reported as invalid configuration
@@ -541,7 +550,13 @@ class Post(Page):
         self.meta.setdefault("template", "blog-post.html")
 
         # Ensure template hides navigation
-        self.meta["hide"] = self.meta.get("hide", [])
+        h = self.meta.get("hide")
+        if isinstance(h, str):
+            self.meta["hide"] = [h]
+        elif h is None:
+            self.meta["hide"] = []
+        elif not isinstance(h, list):
+            self.meta["hide"] = list(h) if isinstance(h, (tuple, set)) else [h]
         if "navigation" not in self.meta["hide"]:
             self.meta["hide"].append("navigation")
 
@@ -796,6 +811,13 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         # slugs (two posts with the same title and date). Keyed by path so the
         # second post gets a `-2` suffix instead of overwriting the first.
         self._claimed_paths: dict[str, Post] = {}
+        self._next_suffix: dict[str, int] = {}
+        self._category_paths: dict[str, str] = {}
+        self._profile_paths: dict[str, str] = {}
+        self._view_paths: set[str] = set()
+        self._post_ids: set[int] = set()
+        self._post_ids_source: list[Post] | None = None
+        self._post_ids_len = -1
 
         # Initialize and resolve authors, if enabled
         if self.config.authors:
@@ -823,7 +845,13 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         # instance across rebuilds, and a path freed by a deleted post must
         # become claimable again.
         self._claimed_paths = {}
-
+        self._next_suffix = {}
+        self._category_paths = {}
+        self._profile_paths = {}
+        self._view_paths = set()
+        self._post_ids = set()
+        self._post_ids_source = None
+        self._post_ids_len = -1
 
         # Resolve path to entrypoint and site directory
         root = posixpath.normpath(self.config.blog_dir)
@@ -889,8 +917,25 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         # Ensure that entrypoint is always included in navigation
         self.blog.file.inclusion = InclusionLevel.INCLUDED
 
+        # Cache post identities for O(1) membership checks during page events
+        self._refresh_post_ids()
+
         # Keep a reference to the files collection for page rendering
         self._files = files
+
+    def _refresh_post_ids(self):
+        posts = self.blog.posts
+        self._post_ids = {id(post) for post in posts}
+        self._post_ids_source = posts
+        self._post_ids_len = len(posts)
+
+    def _is_post(self, page: Page) -> bool:
+        if (
+            self._post_ids_source is not self.blog.posts
+            or self._post_ids_len != len(self.blog.posts)
+        ):
+            self._refresh_post_ids()
+        return id(page) in self._post_ids
 
     def on_page_deps(self, deps, /, *, page, files, config):
         """Declare render dependencies for blog views.
@@ -1017,7 +1062,7 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         for post_title, url, created, updated_dt, author, desc in self._feed_posts(posts):
             item = [
                 "  <item>",
-                f"    <title>{escape(post_title)}</title>",
+                f"    <title>{escape(str(post_title))}</title>",
                 f"    <link>{escape(url)}</link>",
                 "    <pubDate>"
                 + _email_format_datetime(_utc(updated_dt if updated else created), usegmt=True)
@@ -1056,7 +1101,7 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         for post_title, url, created, updated, author, desc in self._feed_posts(posts):
             entry = [
                 "  <entry>",
-                f"    <title>{escape(post_title)}</title>",
+                f"    <title>{escape(str(post_title))}</title>",
                 f'    <link href="{escape(url)}"/>',
                 f"    <id>{escape(url)}</id>",
                 f"    <updated>{_iso(updated)}</updated>",
@@ -1157,7 +1202,7 @@ class BlogPlugin(BasePlugin[BlogConfig]):
 
         # Skip if page is not a post managed by this instance - this plugin has
         # support for multiple instances, which is why this check is necessary
-        if page not in self.blog.posts:
+        if not self._is_post(page):
             if not self._config_pagination(page):
                 return None
 
@@ -1223,7 +1268,7 @@ class BlogPlugin(BasePlugin[BlogConfig]):
 
         # Skip if page is not a post managed by this instance - this plugin has
         # support for multiple instances, which is why this check is necessary
-        if page not in self.blog.posts:
+        if not self._is_post(page):
             return
 
         # Compute readtime of post, if enabled and not explicitly set
@@ -1292,13 +1337,24 @@ class BlogPlugin(BasePlugin[BlogConfig]):
         # Render excerpts and prepare pagination
         posts, pagination = self._render(page)
 
-        # Render pagination links
-        def pager(args: object):
-            return pagination.pager(
+        # Render pagination links - wrap in Markup so Jinja autoescaping does
+        # not escape the generated `<a>` tags into literal text
+        def pager(args: object = None):
+            if pagination is None:
+                return Markup("")
+            options = dict(args) if isinstance(args, dict) else {}
+            for key in ("link_attr", "curpage_attr", "dotdot_attr"):
+                attrs = options.get(key)
+                if isinstance(attrs, dict):
+                    options[key] = {
+                        k: escape_attr(v) if isinstance(v, str) else v
+                        for k, v in attrs.items()
+                    }
+            return Markup(pagination.pager(
                 format = self.config.pagination_format,
                 show_if_single_page = self.config.pagination_if_single_page,
-                **args
-            )
+                **options
+            ))
 
         # Assign posts and pagination to context
         context["posts"]      = posts
@@ -1509,9 +1565,19 @@ class BlogPlugin(BasePlugin[BlogConfig]):
     # Generate views for categories - analyze posts and generate the necessary
     # views, taking the allowed categories as set by the author into account
     def _generate_categories(self, config: DocsForgeConfig, files: Files):
+        category_paths = getattr(self, "_category_paths", None)
+        if category_paths is None:
+            category_paths = self._category_paths = {}
+        taken = set(category_paths.values())
+
         for post in self.blog.posts:
             for name in post.config.categories:
-                path = self._format_path_for_category(name)
+                path = category_paths.get(name)
+                if path is None:
+                    path = self._claim_view_path(
+                        self._format_path_for_category(name), taken
+                    )
+                    category_paths[name] = path
 
                 # Ensure category is in non-empty allow list
                 categories = self.config.categories_allowed or [name]
@@ -1547,6 +1613,11 @@ class BlogPlugin(BasePlugin[BlogConfig]):
     # Generate views for profiles - analyze posts and generate the necessary
     # views to provide a profile page for each author listing all posts
     def _generate_profiles(self, config: DocsForgeConfig, files: Files):
+        profile_paths = getattr(self, "_profile_paths", None)
+        if profile_paths is None:
+            profile_paths = self._profile_paths = {}
+        taken = set(profile_paths.values())
+
         for post in self.blog.posts:
             for id in post.config.authors:
                 if id not in self.authors:
@@ -1558,7 +1629,12 @@ class BlogPlugin(BasePlugin[BlogConfig]):
                     )
 
                 author = self.authors[id]
-                path = self._format_path_for_profile(id, author)
+                path = profile_paths.get(id)
+                if path is None:
+                    path = self._claim_view_path(
+                        self._format_path_for_profile(id, author), taken
+                    )
+                    profile_paths[id] = path
 
                 # Create file for view, if it does not exist
                 file = files.get_file_from_path(path)
@@ -1795,9 +1871,9 @@ class BlogPlugin(BasePlugin[BlogConfig]):
     def _render_pagination(self, page: View, range: tuple[int, int]):
         p, q = range
 
-        # Create URL from the given page to another page
+        # Create URL from the given page (current) to another page (target)
         def url_maker(n: int):
-            return get_relative_url(page.pages[n - 1].url, page.url)
+            return get_relative_url(page.url, page.pages[n - 1].url)
 
         # Return pagination
         return Pagination(
@@ -1859,45 +1935,102 @@ class BlogPlugin(BasePlugin[BlogConfig]):
 
         # Replace placeholders in format string
         date = post.config.date.created
+        slug = post.config.slug or self._slugify_post(post)
+        slug = str(slug)
         path = self.config.post_url_format.format(
             categories = "/".join(categories),
             date = self._format_date_for_post_url(date, config),
             file = post.file.name,
-            slug = post.config.slug or self._slugify_post(post)
+            slug = slug
         )
 
         # Normalize path and strip slashes at the beginning and end
         path = posixpath.normpath(path.strip("/"))
         return self._claim_path(posixpath.join(self.config.blog_dir, f"{path}.md"), post)
 
+    def _is_reserved_post_path(self, path: str) -> bool:
+        """Return True if a post path overlaps entrypoint or view locations."""
+        config = getattr(self, "config", None)
+        if config is None:
+            return False
+        root = posixpath.normpath(config.blog_dir)
+        entrypoint = posixpath.join(root, "index.md")
+        if path == entrypoint:
+            return True
+
+        # View URL formats may place views in subdirectories such as
+        # `category/` or `author/`; keep posts out of those prefixes so a
+        # post slug like `category/foo` never collides with a category view.
+        for fmt in (
+            config.archive_url_format,
+            config.categories_url_format,
+            config.authors_profiles_url_format,
+        ):
+            head = posixpath.normpath(fmt.split("{", 1)[0].strip("/"))
+            if head in (".", ""):
+                continue
+            prefix = posixpath.normpath(posixpath.join(root, head))
+            if path.startswith(prefix + "/"):
+                return True
+        return False
+
+    def _claim_view_path(self, path: str, taken: set[str]) -> str:
+        """Claim a unique view path that no post has already claimed."""
+        claimed = getattr(self, "_claimed_paths", {})
+        view_paths = getattr(self, "_view_paths", None)
+        if view_paths is None:
+            view_paths = self._view_paths = set()
+
+        candidate = path
+        base, _ = posixpath.splitext(path)
+        index = 2
+        while candidate in claimed or candidate in view_paths or candidate in taken:
+            candidate = f"{base}-{index}.md"
+            index += 1
+        view_paths.add(candidate)
+        taken.add(candidate)
+        return candidate
+
     def _claim_path(self, path: str, post: Post) -> str:
         """Return *path*, disambiguating it if another post already claimed it.
 
         Two posts with the same title and date derive the same slug, and one
         of them was silently overwritten - its body existed nowhere in the
-        output while the index still listed it. The tags plugin already
-        disambiguates duplicate slugs the same way (see `used_slugs` there).
+        output while the index still listed it. A high-water mark per base
+        path keeps disambiguation O(1) amortized instead of probing from 2.
         """
         _validate_generated_path(path)
         claimed = getattr(self, "_claimed_paths", None)
         if claimed is None:
             claimed = self._claimed_paths = {}
-        if path not in claimed:
+        next_suffix = getattr(self, "_next_suffix", None)
+        if next_suffix is None:
+            next_suffix = self._next_suffix = {}
+
+        reserved = self._is_reserved_post_path(path)
+        if not reserved and path not in claimed:
             claimed[path] = post
             return path
-        if claimed[path] is post:
+        if not reserved and claimed[path] is post:
             return path
 
         base, _ = posixpath.splitext(path)
-        index = 2
-        candidate = f"{base}-{index}.md"
-        while candidate in claimed:
-            index += 1
+        # A suffix inside a reserved directory (e.g. `blog/category/foo-2.md`)
+        # would still collide with the view prefix, so relocate to blog root.
+        root = posixpath.normpath(self.config.blog_dir)
+        if self._is_reserved_post_path(f"{base}-2.md"):
+            base = posixpath.join(root, posixpath.basename(base))
+        index = next_suffix.get(base, 2)
+        while True:
             candidate = f"{base}-{index}.md"
+            index += 1
+            if candidate not in claimed and not self._is_reserved_post_path(candidate):
+                break
+        next_suffix[base] = index
         claimed[candidate] = post
         log.warning(
-            f"Post '{post.file.src_uri}' maps to the same URL as "
-            f"'{claimed[path].file.src_uri}'; using '{candidate}' instead."
+            f"Post '{post.file.src_uri}' maps to a URL reserved or already claimed "
+            f"({path}); using '{candidate}' instead."
         )
         return candidate
 
@@ -2002,7 +2135,8 @@ class BlogPlugin(BasePlugin[BlogConfig]):
     # Slugify post title
     def _slugify_post(self, post: Post):
         separator = self.config.post_slugify_separator
-        return self.config.post_slugify(post.title, separator)
+        title = str(post.title) if post.title is not None else post.file.name
+        return self.config.post_slugify(title, separator)
 
     # Slugify category
     def _slugify_category(self, name: str):

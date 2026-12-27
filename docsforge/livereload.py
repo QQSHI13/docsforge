@@ -63,6 +63,7 @@ class LiveReloadServer(socketserver.ThreadingMixIn, wsgiref.simple_server.WSGISe
         except Exception:
             pass
         self.root = os.path.abspath(root)
+        self._bind_host = host
         self.mount_path = _normalize_mount_path(mount_path)
         self.url = _serve_url(host, port, mount_path)
         self.build_delay = 0.1
@@ -469,7 +470,29 @@ class LiveReloadServer(socketserver.ThreadingMixIn, wsgiref.simple_server.WSGISe
             return None
         return file_path
 
+    def _is_allowed_host(self, host_header: str) -> bool:
+        """Reject non-local Host headers to prevent DNS rebinding attacks."""
+        if not host_header:
+            return False
+        try:
+            hostname = urllib.parse.urlsplit(f"//{host_header}").hostname
+        except ValueError:
+            return False
+        if not hostname:
+            return False
+        hostname = hostname.lower().rstrip(".")
+        if hostname in ("localhost", "127.0.0.1", "::1"):
+            return True
+        bind_host = (getattr(self, "_bind_host", "") or "").lower()
+        if bind_host and bind_host not in ("0.0.0.0", "::", "*"):
+            return hostname == bind_host
+        return False
+
     def _serve_request(self, environ, start_response) -> Iterable[bytes] | None:
+        if not self._is_allowed_host(environ.get("HTTP_HOST", "")):
+            start_response("403 Forbidden", [("Content-Type", "text/plain; charset=utf-8")])
+            return [b"403 Forbidden"]
+
         # https://bugs.python.org/issue16679
         # https://github.com/bottlepy/bottle/blob/f9b1849db4/bottle.py#L984
         path = environ["PATH_INFO"].encode("latin-1").decode("utf-8", "ignore")

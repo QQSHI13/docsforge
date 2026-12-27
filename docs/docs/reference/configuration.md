@@ -300,7 +300,7 @@ Gitignore-style patterns of files that are intentionally not in the navigation. 
 
 ### `tikz`
 
-Enable TikZ diagram compilation. `.tex` files under `docs_dir` containing `\begin{tikzpicture}` (or in a `tikz/` directory) are compiled to SVG during the build. Requires a LaTeX toolchain (`latex`/`pdflatex` + `dvisvgm`/`pdf2svg`); when unavailable the build warns and skips compilation.
+Enable TikZ diagram compilation (off by default; only `tikz: true` compiles `.tex` files). `.tex` files under `docs_dir` containing `\begin{tikzpicture}` (or in a `tikz/` directory) are compiled to SVG during the build. Requires a LaTeX toolchain (`latex`/`pdflatex` + `dvisvgm`/`pdf2svg`); when unavailable the build warns and skips compilation.
 
 Sources without a `\documentclass` (just the picture body) are automatically wrapped in a standalone document with a default math preamble — `amsmath`, `amssymb`, `tikz`, `pgfplots`, `tikz-cd` and `tkz-euclide` are preloaded, so a diagram is just:
 
@@ -318,7 +318,7 @@ tikz: true
 
 | Type | Default | Required |
 |------|---------|----------|
-| `boolean` | `null` (auto) | No |
+| `boolean` | `null` (off unless `tikz: true` is set) | No |
 
 ---
 

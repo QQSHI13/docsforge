@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -124,3 +126,87 @@ class TestSyncTree:
         (src / "a.svg").write_text("<svg>2 much longer content</svg>")
         bf._sync_tree(src, dst, "Test")
         assert (dst / "a.svg").read_text() == "<svg>2 much longer content</svg>"
+
+
+class TestFetchTwemoji:
+    def _tarball(self, files: dict[str, str]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, content in files.items():
+                raw = content.encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
+        return buf.getvalue()
+
+    def _mock_urlopen(self, monkeypatch, payload: bytes, seen: dict):
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload
+
+        def fake_urlopen(url, **kwargs):
+            seen["url"] = url
+            seen.update(kwargs)
+            return _Resp()
+
+        monkeypatch.setattr(bf.urllib.request, "urlopen", fake_urlopen)
+
+    def test_passes_timeout(self, tmp_path, monkeypatch):
+        dst = tmp_path / "twemoji"
+        monkeypatch.setattr(bf, "TWEMOJI_SRC", dst)
+        prefix = f"twemoji-{bf.TWEMOJI_TAG.removeprefix('v')}"
+        payload = self._tarball({f"{prefix}/assets/svg/1.svg": "<svg/>"})
+        seen: dict = {}
+        self._mock_urlopen(monkeypatch, payload, seen)
+
+        bf.fetch_twemoji()
+        assert seen["timeout"] == 30
+
+    def test_bad_bytes_keep_existing_svgs(self, tmp_path, monkeypatch):
+        dst = tmp_path / "twemoji"
+        dst.mkdir()
+        (dst / "old.svg").write_text("<svg>old</svg>")
+        monkeypatch.setattr(bf, "TWEMOJI_SRC", dst)
+        self._mock_urlopen(monkeypatch, b"<html>502 Bad Gateway</html>", {})
+
+        with pytest.raises(tarfile.ReadError):
+            bf.fetch_twemoji()
+        assert (dst / "old.svg").read_text() == "<svg>old</svg>"
+        assert list(tmp_path.iterdir()) == [dst]
+
+    def test_empty_layout_keeps_existing_svgs(self, tmp_path, monkeypatch):
+        dst = tmp_path / "twemoji"
+        dst.mkdir()
+        (dst / "old.svg").write_text("<svg>old</svg>")
+        monkeypatch.setattr(bf, "TWEMOJI_SRC", dst)
+        payload = self._tarball({"other/README.md": "hi"})
+        self._mock_urlopen(monkeypatch, payload, {})
+
+        with pytest.raises(SystemExit):
+            bf.fetch_twemoji()
+        assert (dst / "old.svg").read_text() == "<svg>old</svg>"
+        assert list(tmp_path.iterdir()) == [dst]
+
+    def test_valid_tarball_swaps_new_svgs(self, tmp_path, monkeypatch):
+        dst = tmp_path / "twemoji"
+        dst.mkdir()
+        (dst / "old.svg").write_text("<svg>old</svg>")
+        monkeypatch.setattr(bf, "TWEMOJI_SRC", dst)
+        prefix = f"twemoji-{bf.TWEMOJI_TAG.removeprefix('v')}"
+        payload = self._tarball({
+            f"{prefix}/assets/svg/new.svg": "<svg>new</svg>",
+            f"{prefix}/LICENSE": "license text",
+        })
+        self._mock_urlopen(monkeypatch, payload, {})
+
+        bf.fetch_twemoji()
+        assert not (dst / "old.svg").exists()
+        assert (dst / "new.svg").read_text() == "<svg>new</svg>"
+        assert (dst / "LICENSE").read_text() == "license text"
+        assert list(tmp_path.iterdir()) == [dst]

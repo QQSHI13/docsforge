@@ -128,7 +128,7 @@ class BuildEngine:
     def build(
         config_file: str | BinaryIO | None = None,
         *,
-        strict: bool = False,
+        strict: bool | None = None,
         progress: bool | None = None,
         **kwargs,
     ) -> int:
@@ -159,7 +159,11 @@ class BuildEngine:
                     log.warning("Plugin on_shutdown hook raised; ignoring", exc_info=True)
             return 0
         except Exception as e:
-            log.exception(f"Build failed: {e}")
+            from docsforge.exceptions import ConfigurationError
+            if isinstance(e, ConfigurationError):
+                log.error(f"Configuration error: {e}")
+            else:
+                log.exception(f"Build failed: {e}")
             return 1
 
 
@@ -170,6 +174,7 @@ class DevServer:
     def serve(
         config_file: str | BinaryIO | None = None,
         *,
+        strict: bool | None = None,
         host: str | None = None,
         open_in_browser: bool = True,
         **kwargs,
@@ -185,6 +190,7 @@ class DevServer:
             livereload=True,
             watch_theme=True,
             watch=[],
+            strict=strict,
             host=host,
             open_in_browser=open_in_browser,
             **kwargs,
