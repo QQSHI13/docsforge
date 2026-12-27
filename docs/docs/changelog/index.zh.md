@@ -1,5 +1,24 @@
 ## [未发布]
 
+### 修复
+
+- **即时跳转（instant navigation）后 Mermaid 脚本 404** —— `mermaidUrl` 此前
+  写成相对当前页面的路径（如 `assets/javascripts/mermaid.min.js`），且放在
+  即时跳转不替换的内联 `<script>` 中。从首页即时跳转到 `/diagram-demo/` 后，
+  脚本会按新路径解析成 `/diagram-demo/assets/...` 而 404（并缓存整个失败会话）。
+  现在 `mermaidUrl` 基于站点根路径解析为绝对 URL，脚本加载统一以 `document.baseURI` 解析。
+- **Service worker 缓存竞态与陈旧条目** —— 未带结尾斜杠的目录 URL（如 `/guide`）
+  直接返回 HTML 而不跳转 `/guide/`，破坏相对资源路径；查询参数变体（`?v=…`）
+  可能优先于规范缓存命中；清单同步与悬停预取并发对同一 URL 执行非原子的
+  `cache.put()`；且新版清单在文件同步完成前就被记录，一旦同步中断便永远不会重试。
+  现在后台同步纳入 `event.waitUntil` 生命周期，激活时只清理 `docsforge-*` 缓存，
+  资源统一按无查询参数的规范 URL 存储，并对并发请求去重。
+- **TeX Live 2026 下 TikZ 文件读取沙箱失效** —— TeX Live 2026 把 `openin_any`
+  改成了无效空操作（no-op），仅靠 `-cnf-line=openin_any=p` 已无法阻止 TeX 读取
+  本地文件。现在 Linux 上若支持 bubblewrap 用户命名空间，LaTeX 与转 SVG 工具会
+  在文件系统命名空间沙箱（`bwrap`）内运行：系统工具链目录只读挂载，`/home`、
+  `/root` 和 `/etc`（除 TeX 自身配置外）覆盖为空目录，并清空环境变量。
+
 ## [13.2.0] — 2026-12-27
 
 ### 升级前必读（迁移说明）

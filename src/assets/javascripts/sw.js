@@ -96,7 +96,8 @@ async function readPreferredLocale() {
 self.addEventListener('message', (e) => {
   if (e.data && e.data.type === 'DOCSFORGE_RELOAD_DETECTED') {
     log('Reload detected by page; refreshing manifest in background');
-    refreshManifest().catch(() => {});
+    const p = refreshManifest().catch(() => {});
+    if (e.waitUntil) e.waitUntil(p);
   }
   if (e.data && e.data.type === 'DOCSFORGE_SET_LOCALE') {
     const locale = e.data.locale || '';
@@ -142,15 +143,17 @@ async function refreshManifest() {
       if (resp.ok) {
         const clone = resp.clone();
         const data = await resp.json();
+        log('Manifest fetched:', data.version);
+        // Sync BEFORE persisting the new manifest. Persisting first meant that
+        // a terminated/failed sync left META_CACHE claiming the new version,
+        // so every later refresh compared version === version and skipped
+        // syncing forever while serving stale cached pages.
+        if (!prevManifest || prevManifest.version !== data.version || _syncPromise) {
+          await queueSyncCache(data);
+        }
         const cache = await caches.open(META_CACHE);
         await cache.put(MANIFEST_URL, clone);
         _manifest = data;
-        log('Manifest fetched:', data.version);
-        if (!prevManifest || prevManifest.version !== data.version) {
-          // Don't let an in-flight sync for an older manifest swallow this one.
-          if (_syncPromise) await _syncPromise;
-          await syncCacheFromManifest(data);
-        }
       } else {
         log('Manifest fetch returned non-ok status:', resp.status);
       }
@@ -163,8 +166,8 @@ async function refreshManifest() {
 }
 
 function refreshManifestThrottled() {
-  if (Date.now() - _lastManifestRefresh < MANIFEST_REFRESH_INTERVAL) return;
-  refreshManifest().catch(() => {});
+  if (Date.now() - _lastManifestRefresh < MANIFEST_REFRESH_INTERVAL) return null;
+  return refreshManifest().catch(() => {});
 }
 
 async function getManifest() {
@@ -362,6 +365,23 @@ function manifestKeyOf(url) {
   return key;
 }
 
+// Serialize cache.put() per canonical URL: Chromium's Cache Storage writes are
+// not atomic across concurrent puts on one key, and a cache.match() during an
+// overlapping overwrite can transiently miss (breaking immediate offline nav).
+const _putQueues = new Map();
+
+function putSerialized(cache, request, response) {
+  const url = typeof request === 'string' ? request : request.url;
+  const prev = _putQueues.get(url) || Promise.resolve();
+  const next = prev.then(() => putWithQuotaHandling(cache, request, response));
+  const tracked = next.catch(() => false);
+  _putQueues.set(url, tracked);
+  tracked.finally(() => {
+    if (_putQueues.get(url) === tracked) _putQueues.delete(url);
+  });
+  return next;
+}
+
 async function putWithQuotaHandling(cache, request, response) {
   // Callers pass either a Request or a plain URL string; normalize once —
   // reading `.url` off a string yields undefined and would poison the
@@ -417,9 +437,32 @@ async function deleteOrphans(newFiles, prevFiles) {
   if (deleted > 0) log('Deleted', deleted, 'orphaned cache entries');
 }
 
+// Serialize syncs and make sure a newer manifest arriving during an active
+// sync runs its own pass afterwards instead of being silently dropped.
+let _syncQueue = Promise.resolve();
+
+function queueSyncCache(manifest) {
+  const run = _syncQueue.then(() => syncCacheFromManifest(manifest));
+  _syncQueue = run.catch(() => {});
+  return run;
+}
+
+// Deduplicate concurrent network fetches to the same URL: manifest sync and a
+// hover prefetch (or instant-nav fetch) otherwise race cache.put() on the same
+// key. Overlapping cache.put() is non-atomic — a reader can briefly see nothing
+// cached, and going offline mid-overwrite drops the entry.
+const _inflightFetches = new Map();
+
+function fetchDeduped(url, init) {
+  const existing = _inflightFetches.get(url);
+  if (existing) return existing.then(r => r.clone());
+  const p = fetch(url, init).finally(() => { _inflightFetches.delete(url); });
+  _inflightFetches.set(url, p);
+  return p.then(r => r.clone());
+}
+
 async function syncCacheFromManifest(manifest) {
   if (!manifest) return;
-  if (_syncPromise) return _syncPromise;
   _syncPromise = (async () => {
     const prevFiles = await readPrevFiles();
     const newFiles = manifest.files || {};
@@ -456,12 +499,15 @@ async function syncCacheFromManifest(manifest) {
       try {
         const fullUrl = keyToUrl(key);
         log('Caching:', key);
-        const resp = await fetch(fullUrl, { cache: 'no-cache' });
+        const resp = await fetchDeduped(fullUrl, { cache: 'no-cache' });
         if (resp && resp.ok) {
-          const ok = await putWithQuotaHandling(cache, fullUrl, resp);
+          const ok = await putSerialized(cache, fullUrl, resp);
           if (ok) {
             prevFiles[key] = newHash;
+            // Persist progress incrementally so an interrupted SW only
+            // re-downloads what is genuinely missing.
             updated++;
+            if (updated % 25 === 0) await writePrevFiles(prevFiles);
           } else {
             log('Not cached (quota):', key);
           }
@@ -553,7 +599,8 @@ async function servePage(request) {
   const candidates = buildPageCandidates(url, preferredLocale);
 
   for (const candidate of candidates) {
-    const cached = await cache.match(candidate, { ignoreSearch: true });
+    const cleanCandidate = candidate.split('?')[0];
+    const cached = await cache.match(cleanCandidate).catch(() => null);
     if (cached) {
       log('Serving page from cache:', candidate);
       // Fire-and-forget: persisting the access time must not delay the
@@ -579,9 +626,12 @@ async function servePage(request) {
     }
     log('Fetching page candidate:', candidate);
     try {
-      const resp = await fetch(candidate);
+      const resp = await fetchDeduped(candidate, { redirect: 'follow' });
       if (resp && resp.ok) {
-        await putWithQuotaHandling(cache, candidate, resp);
+        // Cache under the canonical (redirect-resolved, queryless) URL, never
+        // under a non-slash alias whose relative asset URLs differ.
+        const finalUrl = (resp.url || candidate).split('?')[0];
+        await putSerialized(cache, finalUrl, resp);
         return resp;
       }
     } catch (e) { /* try next candidate */ }
@@ -593,17 +643,29 @@ async function servePage(request) {
 
 async function serveAsset(request) {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request, { ignoreSearch: true });
+  const cleanUrl = new URL(request.url);
+  cleanUrl.search = '';
+  cleanUrl.hash = '';
+  const cleanKey = cleanUrl.href;
+  const cached = await cache.match(cleanKey);
   if (cached) {
-    // Fire-and-forget, same as servePage above.
-    void touchAccessTime(request.url.split('?')[0]);
+    void touchAccessTime(cleanKey);
     return cached;
   }
 
   try {
     const resp = await fetch(request);
     if (resp && resp.ok) {
-      await putWithQuotaHandling(cache, request, resp);
+      if (resp.redirected) return resp;
+      // Never cache an HTML fallback page under a JS/CSS/image asset URL —
+      // offline it would run HTML as script or fail to execute.
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      const isFileAsset = !cleanUrl.pathname.endsWith('.html') && !cleanUrl.pathname.endsWith('/');
+      if (!(isFileAsset && ct.includes('text/html'))) {
+        // Store under the canonical (queryless) URL so a changed `?v=` never
+        // matches a stale entry.
+        await putSerialized(cache, cleanKey, resp);
+      }
       return resp;
     }
   } catch (e) { /* network failed */ }
@@ -658,9 +720,12 @@ self.addEventListener('activate', (e) => {
     await self.clients.claim();
     log('Clients claimed');
 
-    // Delete old content caches (but keep meta cache).
+    // Delete old DocsForge content caches ONLY (never touch other SW scopes'
+    // or other applications' caches on the same origin).
     await caches.keys().then(names => Promise.all(
-      names.filter(n => n !== CACHE_NAME && n !== META_CACHE).map(n => caches.delete(n))
+      names
+        .filter(n => n.startsWith('docsforge-') && n !== CACHE_NAME && n !== META_CACHE)
+        .map(n => caches.delete(n))
     ));
 
     // Fetch manifest and sync every build output in the background.
@@ -679,9 +744,34 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return;
 
   if (isPageRequest(request)) {
+    // Redirect un-slashed directory URLs (e.g. /diagram-demo -> /diagram-demo/)
+    // BEFORE serving HTML: relative asset links in the page depend on a
+    // trailing slash in the browser's location.
+    if (
+      (request.mode === 'navigate' || request.destination === 'document') &&
+      !url.pathname.endsWith('/') &&
+      !url.pathname.split('/').pop().includes('.') &&
+      url.pathname.startsWith(BASE_URL)
+    ) {
+      e.respondWith((async () => {
+        const manifest = await getManifest();
+        const slashKey = manifestKeyOf(new URL(url.pathname + '/', url.origin).href);
+        if (!manifest || !manifest.files || Object.prototype.hasOwnProperty.call(manifest.files, slashKey)) {
+          const dest = new URL(request.url);
+          dest.pathname += '/';
+          return Response.redirect(dest.href, 301);
+        }
+        return servePage(request);
+      })());
+      return;
+    }
+
     // Serve cache-first immediately, but refresh the manifest in the
     // background (throttled) so normal navigation picks up new deploys.
-    refreshManifestThrottled();
+    // Register refresh work with waitUntil so Chromium doesn't terminate the
+    // SW (and abort cache writes) once respondWith settles.
+    const bg = refreshManifestThrottled();
+    if (bg && e.waitUntil) e.waitUntil(bg);
     e.respondWith((async () => {
       await getManifest();
       return servePage(request);

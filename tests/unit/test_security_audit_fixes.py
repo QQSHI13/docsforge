@@ -130,6 +130,8 @@ class TestRealTeXOpeninAny:
         ok = tikz_mod._compile_tex_to_svg(evil, evil_out)
         if ok and evil_out.exists():
             assert hostname not in evil_out.read_text(errors="ignore")
+        elif not tikz_mod._bwrap_support():
+            pytest.fail("no sandbox available: TeX compiled local file read without blocking it")
         # Without the flag, the same input leaks /etc/hostname into the output.
         raw = tmp_path / "raw"
         raw.mkdir()

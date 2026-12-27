@@ -68,12 +68,32 @@ let sequence = 0
  * @returns Mermaid scripts observable
  */
 function fetchScripts(): Observable<void> {
-  const local = (window as any).docsforge?.mermaidUrl
-  const url = typeof local === "string" && local ? local
+  const raw = (window as any).docsforge?.mermaidUrl
+  // `mermaidUrl` may be page-relative (e.g. "assets/javascripts/mermaid.min.js"
+  // or "../assets/javascripts/mermaid.min.js"). Never resolve it against the
+  // live `location.href`, which changes on instant navigation — an inline
+  // script outside the replaced container still holds the landing page's
+  // value. Prefer resolving against `window.docsforge.baseUrl` (site root
+  // pathname emitted by the template); fall back to site root if unset.
+  const url = typeof raw === "string" && raw
+    ? new URL(raw, siteRoot()).href
     : "https://unpkg.com/mermaid@13/dist/mermaid.min.js"
   return typeof mermaid === "undefined" || mermaid instanceof Element
     ? watchScript(url)
     : of(undefined)
+}
+
+/**
+ * Return the site's base pathname (root or subpath like "/docs/").
+ *
+ * @returns Absolute base URL for resolving site assets
+ */
+function siteRoot(): string {
+  const base = (window as any).docsforge?.baseUrl
+  if (typeof base === "string" && base) {
+    return new URL(base.endsWith("/") ? base : base + "/", location.origin).href
+  }
+  return new URL("/", location.origin).href
 }
 
 /* ----------------------------------------------------------------------------

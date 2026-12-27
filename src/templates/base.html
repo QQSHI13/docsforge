@@ -542,9 +542,12 @@
 
           window.docsforge = window.docsforge || {};
           window.docsforge.setLocale = setPreferredLocale;
-          // Vendored Mermaid script (offline / SW-cacheable); the bundle reads
-          // this and only falls back to the unpkg CDN if it is absent.
-          window.docsforge.mermaidUrl = "{{ 'assets/javascripts/mermaid.min.js' | url }}";
+          // Site-root absolute URLs computed at initial page load (when
+          // location.href is this page's URL), so they stay correct after
+          // instant navigation changes location.pathname without re-running
+          // inline scripts outside the container.
+          window.docsforge.baseUrl = new URL({{ (base_url or './') | tojson }}, location.href).href;
+          window.docsforge.mermaidUrl = new URL('assets/javascripts/mermaid.min.js', window.docsforge.baseUrl).href;
 
           getPreferredLocale().then(function(preferred) {
             if (!preferred) return;

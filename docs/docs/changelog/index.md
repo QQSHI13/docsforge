@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Mermaid 404 after instant navigation to a diagram page** — `mermaidUrl` was
+  emitted as a page-relative path (e.g. `assets/javascripts/mermaid.min.js`) in
+  an inline script outside the container that instant navigation replaces.
+  Instant-navigating from the homepage to `/diagram-demo/` then resolved the
+  script against `/diagram-demo/` and 404'd (and cached the failed script load
+  for the session). `mermaidUrl` is now computed as an absolute URL against the
+  site's base URL, and script loading resolves URLs against `document.baseURI`.
+- **Service worker cache races and stale entries** — un-slashed directory URLs
+  (`/guide` for `/guide/`) served HTML without a trailing-slash redirect,
+  breaking relative asset URLs; query-string variants (`?v=…`) could be served
+  instead of the canonical cached entry; concurrent manifest sync and hover
+  prefetch raced `cache.put()` on the same URL; and the new manifest version was
+  persisted *before* its files finished syncing, so an interrupted sync never
+  retried. Background syncs are now tied to SW lifetime via `event.waitUntil`,
+  only `docsforge-*` caches are cleaned on activate, and asset entries are
+  stored under canonical queryless URLs.
+- **TikZ file-read sandbox on TeX Live 2026** — TeX Live 2026 made the
+  `openin_any` configuration setting a no-op, so `-cnf-line=openin_any=p` no
+  longer blocks `\input` or `\openin` from reading local files. Where
+  available (Linux with bubblewrap user namespaces), LaTeX and SVG converters
+  now run inside a filesystem namespace sandbox (`bwrap`) that mounts only
+  system toolchain directories read-only and empty tmpfs mounts over `/home`,
+  `/root` and `/etc` (except TeX's own config), with a clean environment.
+
 ## [13.2.0] — 2026-12-27
 
 ### Migration (read before upgrading)

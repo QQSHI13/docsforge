@@ -78,16 +78,31 @@ def test_link_hover_prefetches_destination(context_page):
     base_url, page, _ = context_page
     page.goto(base_url, wait_until="networkidle")
     _sw_ready(page)
+    # Let the initial manifest sync finish so hover prefetch isn't racing a
+    # 97-file background download on a fresh service worker.
+    page.wait_for_function(
+        """async () => {
+            const c = await caches.open('docsforge-meta');
+            return (await c.match('docsforge-manifest-files')) !== null;
+        }""",
+        timeout=20000,
+    )
     # Hover the link to /second — the prefetch script should cache it.
     page.hover("a[href$='second/'], a[href$='second.md']")
+    # Require the URL in committed cache.keys() (not just an in-flight match)
+    # so taking the browser offline cannot race an uncommitted cache.put.
     page.wait_for_function(
         """async () => {
             if (!caches) return false;
-            const keys = await caches.keys();
-            if (!keys.length) return false;
-            const cache = await caches.open(keys[0]);
-            const r = await cache.match(new URL('second/', location.href));
-            return r !== undefined;
+            const names = (await caches.keys()).filter(n => n !== 'docsforge-meta');
+            for (const name of names) {
+                const cache = await caches.open(name);
+                const keys = await cache.keys();
+                if (keys.some(r => r.url === new URL('second/', location.href).href)) {
+                    return !!(await cache.match(new URL('second/', location.href)));
+                }
+            }
+            return false;
         }""",
         timeout=8000,
     )
@@ -446,6 +461,154 @@ def test_mermaid_full_site_mount_and_palette(tmp_path):
             "getComputedStyle(document.body).getPropertyValue('--mermaid-primaryBorderColor').trim()"
         )
         assert accent, "--mermaid-primaryBorderColor should be set for live theming"
+        httpd.shutdown()
+    finally:
+        browser.close()
+        p.stop()
+
+
+def test_mermaid_url_instant_nav_lazy_load(tmp_path):
+    """Landing on a non-diagram page then instant-navigating to a nested diagram
+    page must not resolve mermaid.min.js relative to the new URL (404)."""
+    import functools
+    import http.server
+    import os
+    import socketserver
+    import threading
+
+    from _browser import launch_opts
+    from playwright.sync_api import sync_playwright
+
+    from docsforge.build import build
+    from docsforge.config_base import load_config
+
+    root = tmp_path / "mmnav"
+    (root / "docs" / "guide").mkdir(parents=True)
+    (root / "docs" / "index.md").write_text(
+        "# Home\n\nGo to [diagram](guide/diagram-demo.md).\n"
+    )
+    (root / "docs" / "guide" / "diagram-demo.md").write_text(
+        "# Diagram\n\n```mermaid\nflowchart LR\n  A[Hi] --> B[Bye]\n```\n"
+    )
+    (root / "docsforge.yml").write_text(
+        "site_name: MM\nprivacy: false\ntheme:\n  name: material\n"
+        "  features:\n    - navigation.instant\n    - navigation.instant.prefetch\n"
+    )
+    cwd = os.getcwd()
+    os.chdir(root)
+    try:
+        cfg = load_config(config_file=str(root / "docsforge.yml"))
+        cfg.plugins.on_startup(command="build", dirty=True)
+        try:
+            build(cfg, dirty=True)
+        finally:
+            cfg.plugins.on_shutdown()
+    finally:
+        os.chdir(cwd)
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root / "site"))
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    p = sync_playwright().start()
+    browser = p.chromium.launch(**launch_opts())
+    try:
+        context = browser.new_context()
+        page = context.new_page()
+        failed_mermaid = []
+        def _on_resp(r):
+            if "mermaid.min.js" in r.url and r.status >= 400:
+                failed_mermaid.append(r.url)
+        page.on("response", _on_resp)
+        # Land on root page WITHOUT mermaid on it so mermaid script is not loaded yet
+        page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle")
+        assert page.evaluate("typeof window.mermaid === 'undefined'"), "mermaid script loaded on non-diagram home"
+
+        # Click internal link via Material's instant navigation
+        page.locator(".md-content a[href*='guide/diagram-demo']").first.click()
+        page.wait_for_function("location.pathname.endsWith('diagram-demo/')", timeout=10000)
+        page.wait_for_function(
+            "document.querySelectorAll('div.mermaid[data-processed]').length === 1",
+            timeout=15000,
+        )
+        assert failed_mermaid == [], f"mermaid.min.js 404ed on instant nav: {failed_mermaid}"
+        final_url = page.evaluate("window.docsforge.mermaidUrl")
+        assert "/guide/diagram-demo/" not in final_url, f"mermaidUrl is nested under current page: {final_url}"
+        context.close()
+        httpd.shutdown()
+    finally:
+        browser.close()
+        p.stop()
+
+
+def test_sw_trailing_slash_redirect_and_queryless_assets(tmp_path):
+    """SW must 301-redirect /guide to /guide/ and never serve stale ?v= query variants over canonical URLs."""
+    import functools
+    import http.server
+    import os
+    import socketserver
+    import threading
+
+    from _browser import launch_opts
+    from playwright.sync_api import sync_playwright
+
+    from docsforge.build import build
+    from docsforge.config_base import load_config
+
+    root = tmp_path / "swtest"
+    (root / "docs" / "guide").mkdir(parents=True)
+    (root / "docs" / "index.md").write_text("# Home\n")
+    (root / "docs" / "guide" / "index.md").write_text("# Guide Page\n")
+    (root / "docsforge.yml").write_text(
+        "site_name: SW\nprivacy: false\ntheme:\n  name: material\n"
+    )
+    cwd = os.getcwd()
+    os.chdir(root)
+    try:
+        cfg = load_config(config_file=str(root / "docsforge.yml"))
+        cfg.plugins.on_startup(command="build", dirty=True)
+        try:
+            build(cfg, dirty=True)
+        finally:
+            cfg.plugins.on_shutdown()
+    finally:
+        os.chdir(cwd)
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root / "site"))
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}/"
+    p = sync_playwright().start()
+    browser = p.chromium.launch(**launch_opts())
+    try:
+        context = browser.new_context()
+        page = context.new_page()
+        page.goto(base + "index.html", wait_until="networkidle")
+        _sw_ready(page)
+        # Wait for initial manifest sync to finish writing manifest
+        page.wait_for_function(
+            "async () => !!(await (await caches.open('docsforge-meta')).match('cache-manifest.json'))",
+            timeout=15000,
+        )
+        # Navigate to un-slashed directory URL controlled by SW
+        page.goto(base + "guide", wait_until="networkidle")
+        assert page.url.endswith("/guide/"), f"expected trailing slash URL, got {page.url}"
+
+        # Inject a bogus query-string cached variant and confirm canonical cache match ignores it
+        has_q_entry = page.evaluate("""async () => {
+            const names = (await caches.keys()).filter(n => n.startsWith('docsforge-') && n !== 'docsforge-meta');
+            const cache = await caches.open(names[0]);
+            const headers = { 'Content-Type': 'application/javascript' };
+            await cache.put(location.origin + '/sw-asset.js?v=stale', new Response('stale', { headers }));
+            const r = await fetch('/sw-asset.js?v=fresh');
+            return { status: r.status, body: await r.text() };
+        }""")
+        # /sw-asset.js doesn't exist on server (404) -> SW must NOT return the stale ?v= entry or cache HTML 404
+        assert has_q_entry["status"] != 200 or has_q_entry["body"] != "stale"
+        context.close()
         httpd.shutdown()
     finally:
         browser.close()

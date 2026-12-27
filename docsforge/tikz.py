@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -73,8 +74,82 @@ def _has_tool(name: str) -> bool:
     return shutil.which(name) is not None
 
 
+_BWRAP_CACHE: tuple[bool, str | None] | None = None
+_BWRAP_LOCK = threading.Lock()
+
+
+def _bwrap_support() -> str | None:
+    """Return ``bwrap`` path when user-namespace sandboxing works, else None."""
+    global _BWRAP_CACHE  # noqa: PLW0603
+    with _BWRAP_LOCK:
+        if _BWRAP_CACHE is not None:
+            return _BWRAP_CACHE[1]
+        exe = shutil.which("bwrap") if sys.platform.startswith("linux") else None
+        supported = False
+        if exe:
+            try:
+                probe_args = [exe, "--unshare-user", "--ro-bind", "/usr", "/usr"]
+                for libdir in ("/lib", "/lib64"):
+                    if Path(libdir).exists():
+                        probe_args += ["--ro-bind", libdir, libdir]
+                probe = subprocess.run(
+                    [*probe_args, "/usr/bin/true"],
+                    capture_output=True, timeout=10, check=False,
+                )
+                supported = probe.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                supported = False
+        _BWRAP_CACHE = (supported, exe if supported else None)
+        return _BWRAP_CACHE[1]
+
+
+def _sandbox_cmd(cmd: list[str], *, cwd: Path | None, bind_paths: list[Path]) -> list[str]:
+    """Wrap a LaTeX invocation in a filesystem namespace when available.
+
+    TeX Live 2026 removed enforcement of ``openin_any`` (it is a documented
+    no-op in texmf.cnf), so ``-cnf-line=openin_any=p`` alone cannot stop an
+    untrusted ``.tex`` file from reading host secrets via ``\\openin``/``\\input``.
+    Inside bubblewrap the process sees only read-only system/toolchain dirs,
+    empty tmpfs mounts over ``/etc``, ``/home``, ``/root`` and ``/var``, and its
+    own working directories — never the user's home, SSH keys or env secrets.
+    """
+    bwrap = _bwrap_support()
+    if not bwrap:
+        return cmd
+    argv = [
+        bwrap, "--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent",
+        "--ro-bind", "/usr", "/usr",
+    ]
+    for p in ("/lib", "/lib64", "/lib32"):
+        if Path(p).exists():
+            argv += ["--ro-bind", p, p]
+    argv += ["--tmpfs", "/tmp", "--tmpfs", "/etc", "--tmpfs", "/home", "--tmpfs", "/root", "--tmpfs", "/var"]
+    for p in ("/etc/texmf", "/etc/fonts"):
+        if Path(p).exists():
+            argv += ["--ro-bind", p, p]
+    if Path("/var/lib/texmf").exists():
+        argv += ["--ro-bind", "/var/lib/texmf", "/var/lib/texmf"]
+    for bp in dict.fromkeys(Path(p).resolve() for p in bind_paths):
+        if bp.exists():
+            argv += ["--bind", str(bp), str(bp)]
+    work = str(cwd) if cwd is not None else str(bind_paths[0])
+    argv += [
+        "--chdir", work,
+        "--clearenv",
+        "--setenv", "PATH", "/usr/bin:/bin:/usr/local/bin",
+        "--setenv", "HOME", work,
+        "--setenv", "TMPDIR", "/tmp",
+        "--", *cmd,
+    ]
+    return argv
+
+
 def _run_tool(
-    cmd: list[str], *, cwd: Path | None = None, name: str
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    name: str,
+    sandbox_paths: list[Path] | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     """Run a toolchain command under TIKZ_TIMEOUT_SECS.
 
@@ -83,6 +158,8 @@ def _run_tool(
     compile failure, so a hung diagram degrades to a warning instead of
     blocking the build.
     """
+    if sandbox_paths is not None and cwd is not None:
+        cmd = _sandbox_cmd(cmd, cwd=cwd, bind_paths=sandbox_paths)
     try:
         return subprocess.run(
             cmd,
@@ -115,6 +192,7 @@ def _run_dvisvgm(input_file: Path, output_path: Path, cwd: Path, name: str) -> b
             ["dvisvgm", *extra, "--output=" + str(output_path), str(input_file)],
             cwd=cwd,
             name=name,
+            sandbox_paths=[cwd, output_path.parent],
         )
         if result is None:
             # Timed out or unrunnable; _run_tool already warned.
@@ -214,6 +292,7 @@ def _compile_tex_to_svg_locked(
                 ],
                 cwd=tmpdir,
                 name=tex_path.name,
+                sandbox_paths=[tmpdir],
             )
             if result is None:
                 return False
@@ -239,6 +318,7 @@ def _compile_tex_to_svg_locked(
                 ],
                 cwd=tmpdir,
                 name=tex_path.name,
+                sandbox_paths=[tmpdir],
             )
             if result is None:
                 return False
@@ -253,7 +333,9 @@ def _compile_tex_to_svg_locked(
 
             result = _run_tool(
                 ["pdf2svg", str(pdf_file), str(output_path)],
+                cwd=tmpdir,
                 name=tex_path.name,
+                sandbox_paths=[tmpdir, output_path.parent],
             )
             if result is None:
                 return False
@@ -270,6 +352,7 @@ def _compile_tex_to_svg_locked(
                 ],
                 cwd=tmpdir,
                 name=tex_path.name,
+                sandbox_paths=[tmpdir],
             )
             if result is None:
                 return False
