@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+## [13.2.0] — 2026-12-27
+
+### Migration (read before upgrading)
+
+- **TikZ compilation now requires `tikz: true`** — `.tex` files are never
+  compiled unless `tikz: true` is set in `docsforge.yml` (security hardening).
+  Pre-rendered `.svg` files are unaffected.
+- **Mermaid 12 → 13** — diagrams use Mermaid 13's native geometry and SVG
+  `<text>` labels and automatically follow Material's palette and accent color
+  (switching light/dark themes updates them live). `<b>`, `<i>`, `<br>`, `<sub>`,
+  `<sup>` and links render in labels; arbitrary HTML tags like `<span>` now show
+  as literal text — use `` "`**bold**`" `` for Markdown labels. `$$…$$` math,
+  `fa:` Font Awesome icons and `click` callbacks inside diagrams need Mermaid 13
+  optional plugins, which are not bundled.
+- **DocsForge Studio requires a trusted workspace** — Studio now declares
+  Restricted Mode unsupported and checks `vscode.workspace.isTrusted` before
+  probing or running workspace Python, so untrusted repos cannot execute code
+  on your machine. In VS Code, click "Trust" on repositories you want Studio
+  features in.
+
 ### Security
 
 - **TikZ compilation is strictly opt-in and LaTeX file reads are sandboxed** —
@@ -64,6 +84,8 @@
   pre-generated `.svg` files are unaffected.
 
 ### Fixed
+
+- **Dependency refresh** — bumped `sass` to 2.3.0, `ruff` to 0.17.8 and refreshed vendored icon sets (Lucide 1.96, Simple Icons 16.41, Octicons 19.44). Replaced the unmaintained `postcss-inline-svg` PostCSS plugin (2019) with a small in-repo `svg-load` resolver with byte-identical CSS output.
 
 - **PDF export renders Mermaid diagrams** — under `file://` Chromium refused
   page subresources with `route.continue_()` (since local-file access flags were

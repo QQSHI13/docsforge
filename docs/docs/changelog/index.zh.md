@@ -1,5 +1,22 @@
 ## [未发布]
 
+## [13.2.0] — 2026-12-27
+
+### 升级前必读（迁移说明）
+
+- **TikZ 编译现在必须显式设置 `tikz: true`** —— 除非在 `docsforge.yml` 中设置
+  `tikz: true`，否则不会编译任何 `.tex` 文件（安全加固）。已预渲染的 `.svg`
+  图片不受影响。
+- **Mermaid 从 12 升级到 13** —— 图表使用 Mermaid 13 的原生外观和 SVG 文本标签，
+  并自动跟随 Material 的配色与强调色（切换深浅色主题时实时更新，无需重绘）。
+  标签里支持 `<b>`、`<i>`、`<br>`、`<sub>`、`<sup>` 和链接；任意 HTML 标签
+  （如 `<span>`）会原样显示文字，Markdown 标签请用反引号包裹的写法
+  （如 `` "`**bold**`" ``）。图表内的 `$$…$$` 公式、`fa:` 图标和 `click` 回调
+  需要 Mermaid 13 的可选插件，基础内置包不含这些插件。
+- **DocsForge Studio 需要受信任的工作区** —— Studio 声明不支持受限模式，并在
+  探测或运行工作区 Python 前检查 `vscode.workspace.isTrusted`，防止打开陌生
+  仓库时自动执行恶意代码。在 VS Code 中对需要 Studio 功能的仓库点击“信任”即可。
+
 ### 安全
 
 - **TikZ 编译改为严格显式开启（opt-in），并限制 LaTeX 读取本地文件** —— 此前
@@ -51,6 +68,8 @@
   `.svg` 的站点不受影响。
 
 ### 修复
+
+- **依赖刷新** —— `sass` 升级至 2.3.0、`ruff` 升级至 0.17.8，并刷新了内置图标集（Lucide 1.96、Simple Icons 16.41、Octicons 19.44）。用仓库内的小型 `svg-load` 解析插件替换了多年未维护的 `postcss-inline-svg`（2019），生成的 CSS 字节完全一致。
 
 - **PDF 导出能正确渲染 Mermaid 图表** —— 在 `file://` 下 Chromium 对
   `route.continue_()` 的子资源加载会被拒绝（移除本地文件访问参数后），脚本

@@ -23,6 +23,7 @@ jobs:
   # one whose CI run never completed.
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,6 +38,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -44,18 +46,76 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: Install DocsForge + test deps + Playwright
+      - name: Install DocsForge [all] + test deps + Playwright + poppler
         run: |
-          pip install -e .
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+          pip install -e '.[all]'
           pip install pytest pytest-mock playwright
       - name: Install Chromium for Playwright
         run: python -m playwright install --with-deps chromium
-      - name: Run all tests
-        run: python -m pytest -q
+      - name: Run Python unit/regression/integration tests
+        run: timeout --kill-after=30 900 python -m pytest tests/unit tests/regression tests/integration -q
+      - name: Run browser E2E tests
+        run: timeout --kill-after=15 300 python -m pytest -m e2e -v
 
-  release:
+  # Packaging and build verification BEFORE any tag, GitHub release or PyPI
+  # upload exists: a broken VSIX build or incomplete wheel can never leave a
+  # half-published release on main.
+  preflight:
     needs: [lint, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install DocsForge + build backend
+        run: |
+          pip install -e .
+          pip install build
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+      - name: Verify Studio compiles, tests and packages
+        run: |
+          cd studio
+          npm ci
+          npm run compile
+          npm run lint
+          npm test
+          npx --yes @vscode/vsce package --out /tmp/preflight.vsix
+      - name: Install frontend deps and verify committed templates parity
+        run: |
+          pnpm install --frozen-lockfile
+          python build_frontend.py
+          git diff --exit-code -- docsforge/templates
+      - name: Build wheel and smoke-test in an isolated venv outside repo
+        run: |
+          python -m build
+          python -m venv "$RUNNER_TEMP/smoke-venv"
+          VENV="$RUNNER_TEMP/smoke-venv"
+          "$VENV/bin/pip" install --quiet dist/docsforge-*.whl
+          "$VENV/bin/docsforge" --version
+          SMOKE="$RUNNER_TEMP/smoke-site"
+          mkdir -p "$SMOKE/docs"
+          printf 'site_name: Smoke\nprivacy: false\n' > "$SMOKE/docsforge.yml"
+          printf '# Smoke\n\n```mermaid\nflowchart LR\n  A[Hi] --> B[Bye]\n```\n' > "$SMOKE/docs/index.md"
+          (cd "$SMOKE" && "$VENV/bin/docsforge" build)
+          test -f "$SMOKE/site/index.html"
+          test -f "$SMOKE/site/sw.js"
+          test -f "$SMOKE/site/assets/javascripts/mermaid.min.js"
+          test -f "$SMOKE/site/search/search_index.json"
+
+  release:
+    needs: [lint, test, preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
       version: ${{ steps.versions.outputs.version }}
@@ -225,6 +285,7 @@ jobs:
   build-vsix:
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -235,7 +296,7 @@ jobs:
         uses: actions/setup-node@v7
 
       - name: Install extension dependencies
-        run: cd studio && npm install
+        run: cd studio && npm ci
 
       - name: Compile extension
         run: cd studio && npm run compile
@@ -337,7 +398,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 11
+          version: 12.29.0
 
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile

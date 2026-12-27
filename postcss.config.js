@@ -1,12 +1,10 @@
 module.exports = {
-  plugins: {
-    autoprefixer: {},
-    // Resolves the SCSS `svg-load("set/name.svg")` calls (vendored from
-    // mkdocs-material) into `url('data:image/svg+xml;utf8,...')` so CSS
-    // mask-image icons (source facts, clipboard, tasklist, details, tabbed,
-    // search) actually render. Icons live under src/templates/.icons.
-    "postcss-inline-svg": {
+  plugins: [
+    require("autoprefixer")(),
+    // Resolves the SCSS `svg-load("set/name.svg")` calls into inlined
+    // data:image/svg+xml URLs (icons live under src/templates/.icons).
+    require("./scripts/postcss-svg-load.cjs")({
       paths: ["./src/templates/.icons"],
-    },
-  },
-};
+    }),
+  ],
+}

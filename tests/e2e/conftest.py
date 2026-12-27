@@ -7,6 +7,7 @@ A dedicated CI `e2e` job installs Chromium and runs `pytest -m e2e`.
 """
 from __future__ import annotations
 
+import contextlib
 import http.server
 import socketserver
 import threading
@@ -187,7 +188,9 @@ def served_dev(tmp_path_factory):
     Tests the dev-server path (the one with the most historical bugs) and
     verifies it behaves like a deployed site (SW installs, offline works).
     """
+    import os
     import re
+    import signal
     import subprocess
     import sys
     import time
@@ -195,38 +198,43 @@ def served_dev(tmp_path_factory):
     if not has_browser():
         pytest.skip("Playwright/Chromium unavailable — E2E tests skipped")
     root, _ = _build_fixture(tmp_path_factory.mktemp("e2e-serve"))
+    # Write serve output to a file, never an unconsumed PIPE: once an OS pipe
+    # buffer (~64 KiB) fills during rebuilds/requests, the server blocks on
+    # write and every browser test wedges until the job timeout.
+    log_path = root / "serve.log"
+    log_file = open(log_path, "w+", encoding="utf-8")  # noqa: SIM115
     proc = subprocess.Popen(
         [sys.executable, "-m", "docsforge", "serve", "--no-open"],
         cwd=str(root),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
+        stdout=log_file, stderr=subprocess.STDOUT,
+        start_new_session=True,  # own process group so children die with us
     )
     url = None
     deadline = time.time() + 40
     try:
         while time.time() < deadline:
-            import select
-            readable, _, _ = select.select([proc.stdout], [], [], max(0, deadline - time.time()))
-            if not readable:
-                if proc.poll() is not None:
-                    break
-                continue
-            line = proc.stdout.readline()
-            if not line:
-                if proc.poll() is not None:
-                    break
-                continue
-            m = re.search(r"Serving on\s+(https?://\S+)", line)
+            log_file.flush()
+            text = log_path.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r"Serving on\s+(https?://\S+)", text)
             if m:
                 url = m.group(1)
                 break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
         if not url:
-            out = "".join(proc.stdout.readlines() or [])
-            pytest.fail(f"docsforge serve did not start: {out[:500]}")
+            out = log_path.read_text(encoding="utf-8", errors="ignore")
+            pytest.fail(f"docsforge serve did not start: {out[-1000:]}")
         yield url
     finally:
-        proc.terminate()
+        # Kill the whole process group (server + livereload children), then
+        # close the log handle so pytest exits immediately without orphans.
+        with contextlib.suppress(OSError, ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            with contextlib.suppress(OSError, ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        log_file.close()
